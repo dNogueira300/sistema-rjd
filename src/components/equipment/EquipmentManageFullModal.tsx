@@ -23,10 +23,12 @@ import {
   Pencil,
   Lock,
   Unlock,
+  FileCheck2,
 } from "lucide-react";
 import { toast } from "sonner";
 import { apiFetch } from "@/lib/api";
 import { formatPhone } from "@/lib/validations/client";
+import ElectronicDocumentPanel from "@/components/equipment/ElectronicDocumentPanel";
 import type {
   Equipment,
   EquipmentStatus,
@@ -762,6 +764,17 @@ export default function EquipmentManageFullModal({
                     </button>
                   </div>
                 )}
+
+              {/* Comprobante electrónico (boleta o factura de system_fac) */}
+              {userRole === "ADMINISTRADOR" && equipment.status !== "CANCELLED" && (
+                <div className="glass-dark p-4 rounded-xl border border-slate-600">
+                  <h3 className="text-sm font-medium text-slate-200 mb-3 flex items-center gap-2">
+                    <FileCheck2 className="w-4 h-4 text-blue-400" />
+                    Comprobante electrónico
+                  </h3>
+                  <ElectronicDocumentPanel equipmentId={equipment.id} />
+                </div>
+              )}
 
               {/* Historial de Pagos */}
               {equipment.payments && equipment.payments.length > 0 && (

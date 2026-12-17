@@ -90,6 +90,7 @@ model Equipment {
 
   statusHistory EquipmentStatusHistory[]
   payments      Payment[]
+  electronicDocuments ElectronicDocument[]
 
   @@map("equipments")
 
@@ -212,6 +213,54 @@ enum ExpenseType {
   FUEL         // Pago combustible
   MAINTENANCE  // Mantenimiento
   OTHER        // Otros gastos
+}
+
+// ============ FACTURACIÓN ELECTRÓNICA (system_fac) ============
+
+// Boleta, factura o nota de crédito emitida por system_fac para un equipo. Nunca se borra: un comprobante emitido se
+// corrige con una anulación o una nota de crédito.
+model ElectronicDocument {
+  id                   String                 @id @default(cuid())
+  equipmentId          String
+  equipment            Equipment              @relation(fields: [equipmentId], references: [id])
+  kind                 ElectronicDocumentKind
+  // requested (pedido sin respuesta segura), failed (system_fac lo rechazó: no se emitió) o el estado de
+  // system_fac: signed, sent, pending, accepted, observed, rejected, voided
+  status               String
+  facId                String?                @unique // ULID de system_fac
+  series               String?
+  number               Int?
+  fullNumber           String?
+  externalId           String                 @unique
+  idempotencyKey       String
+  requestPayload       Json // cuerpo enviado: un reintento manda exactamente el mismo
+  totalAmount          Decimal                @db.Decimal(12, 2)
+  customerDocType      String?
+  customerDocNumber    String?
+  customerName         String?
+  detractionCode       String?
+  detractionPercentage Decimal?               @db.Decimal(5, 2)
+  sunatCode            String?
+  sunatDescription     String?
+  errorMessage         String?
+  // Nota de crédito: el comprobante que modifica
+  referenceId          String?
+  reference            ElectronicDocument?    @relation("CreditNotes", fields: [referenceId], references: [id])
+  creditNotes          ElectronicDocument[]   @relation("CreditNotes")
+  voidRequestedAt      DateTime?
+  createdBy            String
+  createdAt            DateTime               @default(now())
+  updatedAt            DateTime               @updatedAt
+
+  @@index([equipmentId], name: "electronic_document_equipment_idx")
+  @@index([status], name: "electronic_document_status_idx")
+  @@map("electronic_documents")
+}
+
+enum ElectronicDocumentKind {
+  RECEIPT // Boleta
+  INVOICE // Factura
+  CREDIT_NOTE // Nota de crédito
 }
 
 // ============ MODELOS DE PERSONAL ============
