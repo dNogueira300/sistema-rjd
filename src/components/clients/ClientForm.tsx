@@ -2,7 +2,7 @@
 "use client";
 
 import { useState, useMemo, useCallback } from "react";
-import { User, Phone, FileText, X } from "lucide-react";
+import { User, Phone, FileText, IdCard, MapPin, Mail, X } from "lucide-react";
 import {
   createClientSchema,
   updateClientSchema,
@@ -43,12 +43,18 @@ export default function ClientForm({
         name: client.name || "",
         phone: client.phone || "",
         ruc: client.ruc || "",
+        dni: client.dni || "",
+        address: client.address || "",
+        email: client.email || "",
       };
     }
     return {
       name: "",
       phone: "",
       ruc: "",
+      dni: "",
+      address: "",
+      email: "",
     };
   });
 
@@ -62,11 +68,12 @@ export default function ClientForm({
       const schema = isEditing ? updateClientSchema : createClientSchema;
       schema.parse(formData);
     } catch (error: unknown) {
-      if (error && typeof error === "object" && "errors" in error) {
+      // Zod 4 expone los errores en `issues`
+      if (error && typeof error === "object" && "issues" in error) {
         const zodError = error as {
-          errors: Array<{ path: string[]; message: string }>;
+          issues: Array<{ path: PropertyKey[]; message: string }>;
         };
-        zodError.errors.forEach((err) => {
+        zodError.issues.forEach((err) => {
           const field = err.path[0] as keyof ClientFormErrors;
           if (touched[field]) {
             newErrors[field] = err.message;
@@ -107,6 +114,16 @@ export default function ClientForm({
       const cleanValue = value.replace(/\D/g, "");
       if (cleanValue.length <= 11) {
         handleInputChange("ruc", cleanValue);
+      }
+    },
+    [handleInputChange]
+  );
+
+  const handleDNIChange = useCallback(
+    (value: string) => {
+      const cleanValue = value.replace(/\D/g, "");
+      if (cleanValue.length <= 8) {
+        handleInputChange("dni", cleanValue);
       }
     },
     [handleInputChange]
@@ -225,6 +242,73 @@ export default function ClientForm({
           />
           {errors.ruc && (
             <p className="text-red-400 text-xs mt-1">{errors.ruc}</p>
+          )}
+        </div>
+
+        {/* DNI */}
+        <div>
+          <label className="text-sm font-medium text-slate-200 flex items-center space-x-2 mb-2">
+            <IdCard className="w-4 h-4 text-purple-400" />
+            <span>DNI</span>
+          </label>
+          <input
+            type="text"
+            inputMode="numeric"
+            value={formData.dni ?? ""}
+            onChange={(e) => handleDNIChange(e.target.value)}
+            onBlur={() => handleBlur("dni")}
+            className={`input-dark w-full ${
+              errors.dni ? "border-red-500" : ""
+            }`}
+            placeholder="8 dígitos (obligatorio en boletas de más de S/ 700)"
+            disabled={isLoading}
+          />
+          {errors.dni && (
+            <p className="text-red-400 text-xs mt-1">{errors.dni}</p>
+          )}
+        </div>
+
+        {/* Dirección */}
+        <div>
+          <label className="text-sm font-medium text-slate-200 flex items-center space-x-2 mb-2">
+            <MapPin className="w-4 h-4 text-orange-400" />
+            <span>Dirección</span>
+          </label>
+          <input
+            type="text"
+            value={formData.address ?? ""}
+            onChange={(e) => handleInputChange("address", e.target.value)}
+            onBlur={() => handleBlur("address")}
+            className={`input-dark w-full ${
+              errors.address ? "border-red-500" : ""
+            }`}
+            placeholder="Opcional (se imprime en la factura)"
+            disabled={isLoading}
+          />
+          {errors.address && (
+            <p className="text-red-400 text-xs mt-1">{errors.address}</p>
+          )}
+        </div>
+
+        {/* Correo */}
+        <div>
+          <label className="text-sm font-medium text-slate-200 flex items-center space-x-2 mb-2">
+            <Mail className="w-4 h-4 text-cyan-400" />
+            <span>Correo</span>
+          </label>
+          <input
+            type="email"
+            value={formData.email ?? ""}
+            onChange={(e) => handleInputChange("email", e.target.value)}
+            onBlur={() => handleBlur("email")}
+            className={`input-dark w-full ${
+              errors.email ? "border-red-500" : ""
+            }`}
+            placeholder="Opcional"
+            disabled={isLoading}
+          />
+          {errors.email && (
+            <p className="text-red-400 text-xs mt-1">{errors.email}</p>
           )}
         </div>
 

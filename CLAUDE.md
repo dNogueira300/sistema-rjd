@@ -12,6 +12,8 @@ Sistema RJD — internal control system for a computer repair service business. 
 npm run dev          # Start dev server (localhost:3000)
 npm run build        # Production build
 npm run lint         # ESLint
+npm test             # Vitest (unit tests in src/**/__tests__)
+npm run typecheck    # tsc --noEmit
 npm run seed         # Seed database (creates admin@rjd.com / admin123)
 npm run db:reset     # Reset database
 
@@ -52,6 +54,14 @@ Equipment codes are auto-generated as `RJD-YYYYMMDD-NNNN`.
 | Reports | `reportes/` | `reports/` | `reports/` | `useReports` |
 
 ## Conventions
+
+- Customer: `ruc` (facturas, módulo 11), `dni` (boletas de más de S/ 700), `address` and `email`, all optional.
+  Validation helpers in `src/lib/peru-ids.ts`.
+- Money: amounts are still `Float` in the database. Anything sent to system_fac (electronic invoicing) goes
+  through `src/lib/money.ts`: integer cents and 2-decimal strings, never float arithmetic.
+- Schema changes are applied with `npx prisma db push` (the migrations folder is not authoritative).
+- No Node in WSL: run npm inside Docker, e.g.
+  `docker run --rm -v "$PWD":/app -w /app -u $(id -u):$(id -g) -e HOME=/tmp node:24-bookworm-slim npm test`.
 
 - Spanish-language UI (Peruvian locale: 9-digit phone, 11-digit RUC validation)
 - Timezone: `America/Lima` (set via TZ env var)

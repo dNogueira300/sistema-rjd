@@ -1,5 +1,6 @@
 // src/lib/validations/client.ts
 import { z } from "zod";
+import { isValidDni, isValidRuc } from "@/lib/peru-ids";
 
 // Validación de RUC peruano (11 dígitos, empieza con 10, 15, 16, 17 o 20)
 const rucRegex = /^(10|15|16|17|20)\d{9}$/;
@@ -27,6 +28,29 @@ export const createClientSchema = z.object({
   ruc: z
     .string()
     .regex(rucRegex, "Debe ser un RUC peruano válido (11 dígitos)")
+    .refine(isValidRuc, "El dígito verificador del RUC no es válido")
+    .optional()
+    .or(z.literal("")),
+
+  // DNI: obligatorio en boletas de más de S/ 700 (se pide al emitir si falta)
+  dni: z
+    .string()
+    .refine(isValidDni, "El DNI debe tener 8 dígitos")
+    .optional()
+    .or(z.literal("")),
+
+  address: z
+    .string()
+    .trim()
+    .max(200, "La dirección no puede exceder 200 caracteres")
+    .optional()
+    .or(z.literal("")),
+
+  email: z
+    .string()
+    .trim()
+    .email("Correo electrónico inválido")
+    .max(255)
     .optional()
     .or(z.literal("")),
 });
@@ -71,7 +95,7 @@ export const formatPhone = (phone: string): string => {
 // Validar RUC manualmente (para uso en formularios)
 export const validateRUC = (ruc: string): boolean => {
   if (!ruc) return true; // Optional field
-  return rucRegex.test(ruc.replace(/\D/g, ""));
+  return isValidRuc(ruc);
 };
 
 // Validar teléfono manualmente
