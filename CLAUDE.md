@@ -59,9 +59,22 @@ Equipment codes are auto-generated as `RJD-YYYYMMDD-NNNN`.
   Validation helpers in `src/lib/peru-ids.ts`.
 - Money: amounts are still `Float` in the database. Anything sent to system_fac (electronic invoicing) goes
   through `src/lib/money.ts`: integer cents and 2-decimal strings, never float arithmetic.
+- Electronic invoicing (system_fac): `src/lib/fac/` (server-only client, payload rules, issuance service).
+  Boleta or factura is issued once, at the final payment, for the full service total (advances get only the
+  internal receipt). Routes: `GET/POST /api/equipments/[id]/electronic-documents`,
+  `POST /api/electronic-documents/[id]/retry`, `GET /api/fac/ruc/[ruc]`; UI in `ElectronicDocumentPanel.tsx`
+  (admins only). Each request is saved as `ElectronicDocument` «requested» with its Idempotency-Key before calling
+  system_fac, so a retry never issues twice. Detracción 020 (12 %) only for facturas > S/ 700 with a service item
+  and `FAC_SERVICES_EXEMPT` not set; anonymous boleta only up to S/ 700.
+  Env vars (server only, never `NEXT_PUBLIC_`): `FAC_API_URL`, `FAC_API_TOKEN`, `FAC_COMPANY_RUC`,
+  `FAC_SERIES_INVOICE` (F001), `FAC_SERIES_RECEIPT` (B001), `FAC_SERIES_INVOICE_CREDIT_NOTE` (FC01),
+  `FAC_SERIES_RECEIPT_CREDIT_NOTE` (BC01), `FAC_SERVICES_EXEMPT=true` (Amazonía), optional
+  `CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET`. Without the first three the panel shows «no configurada».
 - Schema changes are applied with `npx prisma db push` (the migrations folder is not authoritative).
 - No Node in WSL: run npm inside Docker, e.g.
-  `docker run --rm -v "$PWD":/app -w /app -u $(id -u):$(id -g) -e HOME=/tmp node:24-bookworm-slim npm test`.
+  `docker run --rm -v "$PWD":/app -w /app -u $(id -u):$(id -g) -e HOME=/tmp node:24-bookworm npm test`
+  (full image: Prisma needs openssl). If registry.npmjs.org fails TLS, install with
+  `npm_config_registry=https://registry.yarnpkg.com/`.
 
 - Spanish-language UI (Peruvian locale: 9-digit phone, 11-digit RUC validation)
 - Timezone: `America/Lima` (set via TZ env var)
