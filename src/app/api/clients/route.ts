@@ -58,7 +58,8 @@ export async function GET(request: NextRequest) {
       if (numericSearch.length > 0) {
         orConditions.push(
           { phone: { contains: numericSearch } },
-          { ruc: { contains: numericSearch } }
+          { ruc: { contains: numericSearch } },
+          { dni: { contains: numericSearch } }
         );
       }
 
@@ -107,6 +108,9 @@ export async function GET(request: NextRequest) {
       name: string;
       phone: string;
       ruc: string | null;
+      dni: string | null;
+      address: string | null;
+      email: string | null;
       createdAt: Date;
       updatedAt: Date;
       _count: { equipments: number };
@@ -116,6 +120,9 @@ export async function GET(request: NextRequest) {
       name: client.name,
       phone: client.phone,
       ruc: client.ruc,
+      dni: client.dni,
+      address: client.address,
+      email: client.email,
       status: "ACTIVE" as const, // Por defecto ACTIVE hasta agregar campo al schema
       equipmentCount: client._count.equipments,
       lastVisit: client.equipments[0]?.entryDate?.toISOString().split("T")[0],
@@ -177,13 +184,18 @@ export async function POST(request: NextRequest) {
         OR: [
           { phone: validatedData.phone },
           ...(validatedData.ruc ? [{ ruc: validatedData.ruc }] : []),
+          ...(validatedData.dni ? [{ dni: validatedData.dni }] : []),
         ],
       },
     });
 
     if (existingClient) {
       const duplicateField =
-        existingClient.phone === validatedData.phone ? "teléfono" : "RUC";
+        existingClient.phone === validatedData.phone
+          ? "teléfono"
+          : existingClient.ruc && existingClient.ruc === validatedData.ruc
+            ? "RUC"
+            : "DNI";
       return NextResponse.json(
         { error: `Ya existe un cliente con este ${duplicateField}` },
         { status: 400 }
@@ -196,6 +208,9 @@ export async function POST(request: NextRequest) {
         name: validatedData.name,
         phone: validatedData.phone,
         ruc: validatedData.ruc || null,
+        dni: validatedData.dni || null,
+        address: validatedData.address || null,
+        email: validatedData.email || null,
       },
       include: {
         _count: {
@@ -210,6 +225,9 @@ export async function POST(request: NextRequest) {
       name: client.name,
       phone: client.phone,
       ruc: client.ruc,
+      dni: client.dni,
+      address: client.address,
+      email: client.email,
       status: "ACTIVE",
       equipmentCount: client._count.equipments,
       lastVisit: undefined,

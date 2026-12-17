@@ -4,6 +4,9 @@ export interface Client {
   name: string;
   phone: string;
   ruc: string | null;
+  dni: string | null;
+  address: string | null;
+  email: string | null;
   status: "ACTIVE" | "INACTIVE";
   equipmentCount?: number;
   lastVisit?: string;
@@ -15,6 +18,9 @@ export interface CreateClientData {
   name: string;
   phone: string;
   ruc?: string;
+  dni?: string;
+  address?: string;
+  email?: string;
 }
 
 export interface UpdateClientData extends Partial<CreateClientData> {
@@ -32,6 +38,9 @@ export interface ClientFormErrors {
   name?: string;
   phone?: string;
   ruc?: string;
+  dni?: string;
+  address?: string;
+  email?: string;
 }
 
 export interface ClientResponse {

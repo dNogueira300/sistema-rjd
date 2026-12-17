@@ -61,6 +61,9 @@ export async function GET(request: NextRequest, { params }: RouteContext) {
       name: client.name,
       phone: client.phone,
       ruc: client.ruc,
+      dni: client.dni,
+      address: client.address,
+      email: client.email,
       status: "ACTIVE",
       equipmentCount: client._count.equipments,
       lastVisit: client.equipments[0]?.entryDate?.toISOString().split("T")[0],
@@ -116,7 +119,7 @@ export async function PUT(request: NextRequest, { params }: RouteContext) {
     }
 
     // Verificar duplicados solo si se están actualizando campos únicos
-    if (validatedData.phone || validatedData.ruc) {
+    if (validatedData.phone || validatedData.ruc || validatedData.dni) {
       const duplicateWhere: Record<string, unknown> = {
         id: { not: id },
       };
@@ -131,6 +134,10 @@ export async function PUT(request: NextRequest, { params }: RouteContext) {
         orConditions.push({ ruc: validatedData.ruc });
       }
 
+      if (validatedData.dni) {
+        orConditions.push({ dni: validatedData.dni });
+      }
+
       if (orConditions.length > 0) {
         duplicateWhere.OR = orConditions;
       }
@@ -143,8 +150,10 @@ export async function PUT(request: NextRequest, { params }: RouteContext) {
         let duplicateField = "campo";
         if (duplicateClient.phone === validatedData.phone)
           duplicateField = "teléfono";
-        else if (duplicateClient.ruc === validatedData.ruc)
+        else if (duplicateClient.ruc && duplicateClient.ruc === validatedData.ruc)
           duplicateField = "RUC";
+        else if (duplicateClient.dni && duplicateClient.dni === validatedData.dni)
+          duplicateField = "DNI";
 
         return NextResponse.json(
           { error: `Ya existe otro cliente con este ${duplicateField}` },
@@ -162,6 +171,15 @@ export async function PUT(request: NextRequest, { params }: RouteContext) {
         ...(validatedData.ruc !== undefined && {
           ruc: validatedData.ruc || null,
         }),
+        ...(validatedData.dni !== undefined && {
+          dni: validatedData.dni || null,
+        }),
+        ...(validatedData.address !== undefined && {
+          address: validatedData.address || null,
+        }),
+        ...(validatedData.email !== undefined && {
+          email: validatedData.email || null,
+        }),
       },
       include: {
         _count: {
@@ -176,6 +194,9 @@ export async function PUT(request: NextRequest, { params }: RouteContext) {
       name: updatedClient.name,
       phone: updatedClient.phone,
       ruc: updatedClient.ruc,
+      dni: updatedClient.dni,
+      address: updatedClient.address,
+      email: updatedClient.email,
       status: "ACTIVE",
       equipmentCount: updatedClient._count.equipments,
       lastVisit: undefined,
