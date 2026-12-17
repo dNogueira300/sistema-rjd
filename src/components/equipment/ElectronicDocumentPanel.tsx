@@ -4,7 +4,7 @@
 
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { FileCheck2, Loader2, Plus, RefreshCw, Search, Trash2, AlertTriangle } from "lucide-react";
+import { FileCheck2, FileDown, Loader2, Plus, RefreshCw, Search, Trash2, AlertTriangle } from "lucide-react";
 import { toast } from "sonner";
 import { apiFetch } from "@/lib/api";
 import { centsToDecimalString } from "@/lib/money";
@@ -102,6 +102,14 @@ export default function ElectronicDocumentPanel({ equipmentId }: { equipmentId: 
     onSettled: () => queryClient.invalidateQueries({ queryKey }),
   });
 
+  const refresh = useMutation({
+    mutationFn: async (id: string) =>
+      readJson(await apiFetch(`/api/electronic-documents/${id}/refresh`, { method: "POST" })),
+    onSuccess: () => toast.success("Estado actualizado"),
+    onError: (e: Error) => toast.error(e.message),
+    onSettled: () => queryClient.invalidateQueries({ queryKey }),
+  });
+
   if (isLoading) {
     return (
       <div className="flex items-center gap-2 text-slate-400 text-sm">
@@ -135,6 +143,8 @@ export default function ElectronicDocumentPanel({ equipmentId }: { equipmentId: 
           document={document}
           onRetry={() => retry.mutate(document.id)}
           retrying={retry.isPending && retry.variables === document.id}
+          onRefresh={() => refresh.mutate(document.id)}
+          refreshing={refresh.isPending && refresh.variables === document.id}
         />
       ))}
 
@@ -169,15 +179,26 @@ export default function ElectronicDocumentPanel({ equipmentId }: { equipmentId: 
   );
 }
 
+// Estados en los que SUNAT ya respondió y existe el CDR
+const WITH_CDR = ["accepted", "observed", "rejected", "voided"];
+
 function DocumentRow({
   document,
   onRetry,
   retrying,
+  onRefresh,
+  refreshing,
 }: {
   document: ElectronicDocumentView;
   onRetry: () => void;
   retrying: boolean;
+  onRefresh: () => void;
+  refreshing: boolean;
 }) {
+  const fileUrl = (kind: "pdf" | "xml" | "cdr", format?: "ticket") =>
+    `/api/electronic-documents/${document.id}/files/${kind}${format ? `?format=${format}` : ""}`;
+  const linkClass =
+    "px-2 py-1 rounded bg-slate-700 hover:bg-slate-600 text-slate-200 text-xs flex items-center gap-1";
   const status = STATUS_LABELS[document.status] ?? { label: document.status, className: "bg-slate-600/40 text-slate-300" };
 
   return (
@@ -197,6 +218,28 @@ function DocumentRow({
         <p className="text-xs text-slate-300">SUNAT {document.sunatCode}: {document.sunatDescription}</p>
       )}
       {document.errorMessage && <p className="text-xs text-red-300">{document.errorMessage}</p>}
+      {document.issued && (
+        <div className="flex flex-wrap gap-2 pt-1">
+          <a href={fileUrl("pdf")} target="_blank" rel="noopener" className={linkClass}>
+            <FileDown className="w-3 h-3" /> PDF
+          </a>
+          <a href={fileUrl("pdf", "ticket")} target="_blank" rel="noopener" className={linkClass}>
+            <FileDown className="w-3 h-3" /> Ticket
+          </a>
+          <a href={fileUrl("xml")} className={linkClass}>
+            <FileDown className="w-3 h-3" /> XML
+          </a>
+          {WITH_CDR.includes(document.status) && (
+            <a href={fileUrl("cdr")} className={linkClass}>
+              <FileDown className="w-3 h-3" /> CDR
+            </a>
+          )}
+          <button type="button" onClick={onRefresh} disabled={refreshing} className={`${linkClass} disabled:opacity-50`}>
+            {refreshing ? <Loader2 className="w-3 h-3 animate-spin" /> : <RefreshCw className="w-3 h-3" />}
+            Actualizar estado
+          </button>
+        </div>
+      )}
       {document.status === "requested" && (
         <button
           type="button"
