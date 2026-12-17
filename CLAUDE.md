@@ -62,13 +62,17 @@ Equipment codes are auto-generated as `RJD-YYYYMMDD-NNNN`.
 - Electronic invoicing (system_fac): `src/lib/fac/` (server-only client, payload rules, issuance service).
   Boleta or factura is issued once, at the final payment, for the full service total (advances get only the
   internal receipt). Routes: `GET/POST /api/equipments/[id]/electronic-documents`,
-  `POST /api/electronic-documents/[id]/retry`, `GET /api/fac/ruc/[ruc]`; UI in `ElectronicDocumentPanel.tsx`
-  (admins only). Each request is saved as `ElectronicDocument` «requested» with its Idempotency-Key before calling
+  `POST /api/electronic-documents/[id]/retry`, `POST /api/electronic-documents/[id]/refresh`,
+  `GET /api/electronic-documents/[id]/files/{pdf|xml|cdr}` (`?format=ticket` for the PDF), `GET /api/fac/ruc/[ruc]`;
+  UI in `ElectronicDocumentPanel.tsx` (admins only). Webhook receiver `POST /api/fac/webhooks` (public, HMAC
+  `X-Signature` checked with `FAC_WEBHOOK_SECRET`, ±5 min; it re-reads the document from system_fac instead of
+  trusting the event body). Register it in system_fac with
+  `php artisan fac:client:webhook "<cliente>" https://<dominio>/api/fac/webhooks` and copy the secret it prints. Each request is saved as `ElectronicDocument` «requested» with its Idempotency-Key before calling
   system_fac, so a retry never issues twice. Detracción 020 (12 %) only for facturas > S/ 700 with a service item
   and `FAC_SERVICES_EXEMPT` not set; anonymous boleta only up to S/ 700.
   Env vars (server only, never `NEXT_PUBLIC_`): `FAC_API_URL`, `FAC_API_TOKEN`, `FAC_COMPANY_RUC`,
   `FAC_SERIES_INVOICE` (F001), `FAC_SERIES_RECEIPT` (B001), `FAC_SERIES_INVOICE_CREDIT_NOTE` (FC01),
-  `FAC_SERIES_RECEIPT_CREDIT_NOTE` (BC01), `FAC_SERVICES_EXEMPT=true` (Amazonía), optional
+  `FAC_SERIES_RECEIPT_CREDIT_NOTE` (BC01), `FAC_SERVICES_EXEMPT=true` (Amazonía), optional `FAC_WEBHOOK_SECRET`,
   `CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET`. Without the first three the panel shows «no configurada».
 - Schema changes are applied with `npx prisma db push` (the migrations folder is not authoritative).
 - No Node in WSL: run npm inside Docker, e.g.
