@@ -2,6 +2,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
+import { liveDocumentFor, liveDocumentMessage } from "@/lib/fac/service";
 import { prisma } from "@/lib/prisma";
 import { z } from "zod";
 
@@ -47,6 +48,14 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
       return NextResponse.json(
         { error: "Pago no encontrado" },
         { status: 404 }
+      );
+    }
+
+    const liveDocument = await liveDocumentFor(existingPayment.equipmentId);
+    if (liveDocument) {
+      return NextResponse.json(
+        { error: liveDocumentMessage(liveDocument, "modificar el pago") },
+        { status: 409 }
       );
     }
 
@@ -125,6 +134,14 @@ export async function DELETE(request: NextRequest, { params }: RouteParams) {
       return NextResponse.json(
         { error: "Pago no encontrado" },
         { status: 404 }
+      );
+    }
+
+    const liveDocument = await liveDocumentFor(existingPayment.equipmentId);
+    if (liveDocument) {
+      return NextResponse.json(
+        { error: liveDocumentMessage(liveDocument, "eliminar el pago") },
+        { status: 409 }
       );
     }
 

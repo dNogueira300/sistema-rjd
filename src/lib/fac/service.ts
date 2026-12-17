@@ -7,22 +7,37 @@
 // el mismo comprobante y nunca emite dos.
 import "server-only";
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { Prisma, type ElectronicDocument } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { centsToDecimalString, toCents } from "@/lib/money";
-import { createDocument, FacApiError } from "./client";
+import { createDocument, FacApiError, voidDocument } from "./client";
 import { facConfig } from "./config";
 import { buildDocumentPayload, PayloadError, type CustomerInput, type ElectronicKind, type ItemInput } from "./payload";
-import type { FacDocument, FacDocumentPayload } from "./types";
-
-/** Estados en los que el equipo ya tiene un comprobante (o uno en curso) y no se puede emitir otro. */
-export const ACTIVE_STATUSES = ["requested", "signed", "sent", "pending", "accepted", "observed"] as const;
+import { canVoid, findLiveDocument } from "./status";
+import type { FacDocument, FacDocumentPayload, FacVoidResult } from "./types";
 
 export class IssueError extends Error {
-  constructor(message: string, public readonly status: number) {
+  constructor(
+    message: string,
+    public readonly status: number,
+    public readonly code: string | null = null,
+  ) {
     super(message);
   }
+}
+
+/** Boleta o factura vigente del equipo (emitida o en curso y no anulada), o null. */
+export async function liveDocumentFor(equipmentId: string): Promise<ElectronicDocument | null> {
+  const documents = await prisma.electronicDocument.findMany({ where: { equipmentId } });
+  return findLiveDocument(documents) ?? null;
+}
+
+/** Motivo para rechazar un cambio de pagos o la cancelación de un equipo con comprobante vigente. */
+export function liveDocumentMessage(document: ElectronicDocument, action: string): string {
+  const label = document.kind === "INVOICE" ? "la factura" : "la boleta";
+  const number = document.fullNumber ?? "(en curso)";
+  return `No se puede ${action}: el equipo tiene ${label} ${number}. Anúlala primero desde «Comprobante electrónico».`;
 }
 
 export interface IssueInput {
@@ -54,9 +69,7 @@ export async function issueForEquipment(equipmentId: string, input: IssueInput, 
   const pending = equipment.electronicDocuments.find((d) => d.status === "requested");
   if (pending) return retryDocument(pending.id);
 
-  const active = equipment.electronicDocuments.find(
-    (d) => d.kind !== "CREDIT_NOTE" && (ACTIVE_STATUSES as readonly string[]).includes(d.status),
-  );
+  const active = findLiveDocument(equipment.electronicDocuments);
   if (active) {
     throw new IssueError(`El equipo ya tiene el comprobante ${active.fullNumber ?? "en curso"}: anúlalo antes de emitir otro.`, 409);
   }
@@ -173,6 +186,113 @@ export async function applyFacDocument(id: string, fac: FacDocument): Promise<El
       sunatCode: fac.sunat?.code ?? null,
       sunatDescription: fac.sunat?.description ?? null,
       errorMessage: null,
+    },
+  });
+}
+
+export interface VoidInput {
+  reason: string;
+  /** Fuera del plazo de baja: emitir una nota de crédito con motivo 01 por el total. */
+  creditNote: boolean;
+}
+
+export interface VoidOutcome {
+  method: FacVoidResult["method"];
+  document: ElectronicDocument;
+  creditNote: ElectronicDocument | null;
+}
+
+/**
+ * Idempotency-Key de una anulación: la misma para el mismo comprobante, motivo y vía, así un reintento tras una
+ * caída repite la respuesta de system_fac en vez de pedir otra anulación.
+ */
+export function voidIdempotencyKey(documentId: string, input: VoidInput): string {
+  const hex = createHash("sha256").update(`void:${documentId}:${input.creditNote ? 1 : 0}:${input.reason}`).digest("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
+
+/**
+ * Anula una boleta o factura aceptada: system_fac elige la comunicación de baja o el resumen diario dentro del
+ * plazo; fuera de plazo responde 409 requires_credit_note y, con creditNote, emite una nota de crédito 01.
+ */
+export async function voidElectronicDocument(id: string, input: VoidInput, userId: string): Promise<VoidOutcome> {
+  const document = await prisma.electronicDocument.findUnique({ where: { id } });
+  if (!document) throw new IssueError("Comprobante no encontrado", 404);
+  if (!document.facId) throw new IssueError("El comprobante no llegó a emitirse: no hay nada que anular.", 409);
+
+  const siblings = await prisma.electronicDocument.findMany({ where: { equipmentId: document.equipmentId } });
+  if (!canVoid(document, siblings)) {
+    throw new IssueError(
+      document.status === "voided"
+        ? "El comprobante ya está anulado."
+        : "Solo se anula una boleta o factura aceptada por SUNAT y sin otra nota de crédito en curso.",
+      409,
+    );
+  }
+
+  await prisma.electronicDocument.update({ where: { id }, data: { voidRequestedAt: new Date() } });
+
+  let result: FacVoidResult;
+  try {
+    result = await voidDocument(
+      document.facId,
+      { reason: input.reason, ...(input.creditNote ? { credit_note: true } : {}) },
+      voidIdempotencyKey(id, input),
+    );
+  } catch (error) {
+    if (!(error instanceof FacApiError)) throw error;
+
+    if (error.isUncertain) {
+      throw new IssueError(
+        `El servicio de facturación no respondió (${error.message}). Reintenta con el mismo motivo: no se anulará dos veces.`,
+        503,
+      );
+    }
+
+    // system_fac no hizo nada: se quita la marca de anulación en curso
+    await prisma.electronicDocument.update({ where: { id }, data: { voidRequestedAt: null } });
+    throw new IssueError(error.message, error.status === 409 ? 409 : 422, error.code);
+  }
+
+  const updated = await applyFacDocument(id, result.document);
+  const creditNote = result.credit_note ? await saveCreditNote(document, result.credit_note, input, userId) : null;
+
+  return { method: result.method, document: updated, creditNote };
+}
+
+async function saveCreditNote(
+  original: ElectronicDocument,
+  fac: FacDocument,
+  input: VoidInput,
+  userId: string,
+): Promise<ElectronicDocument> {
+  const data = {
+    status: fac.status,
+    series: fac.series,
+    number: fac.number,
+    fullNumber: fac.full_number,
+    sunatCode: fac.sunat?.code ?? null,
+    sunatDescription: fac.sunat?.description ?? null,
+  };
+
+  // Un reintento recibe la misma nota (misma Idempotency-Key): se actualiza la fila en vez de crear otra
+  return prisma.electronicDocument.upsert({
+    where: { facId: fac.id },
+    update: data,
+    create: {
+      ...data,
+      facId: fac.id,
+      equipmentId: original.equipmentId,
+      kind: "CREDIT_NOTE",
+      externalId: `${original.externalId}-nc-${fac.id}`,
+      idempotencyKey: voidIdempotencyKey(original.id, input),
+      requestPayload: { reason: input.reason, credit_note: true } as Prisma.InputJsonValue,
+      totalAmount: original.totalAmount,
+      customerDocType: original.customerDocType,
+      customerDocNumber: original.customerDocNumber,
+      customerName: original.customerName,
+      referenceId: original.id,
+      createdBy: userId,
     },
   });
 }

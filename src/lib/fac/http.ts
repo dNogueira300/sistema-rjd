@@ -25,7 +25,10 @@ export async function requireAdmin(): Promise<{ userId: string } | NextResponse>
 /** Convierte los errores de la integración en respuestas JSON para la interfaz (sin detalles internos). */
 export function facErrorResponse(error: unknown, context: string): NextResponse {
   if (error instanceof IssueError) {
-    return NextResponse.json({ error: error.message }, { status: error.status });
+    return NextResponse.json(
+      error.code ? { error: error.message, code: error.code } : { error: error.message },
+      { status: error.status },
+    );
   }
   if (error instanceof z.ZodError) {
     return NextResponse.json({ error: "Datos inválidos", details: error.issues }, { status: 400 });

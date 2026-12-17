@@ -2,6 +2,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
+import { liveDocumentFor, liveDocumentMessage } from "@/lib/fac/service";
 import { prisma } from "@/lib/prisma";
 import { getTodayInLimaTimezone } from "@/lib/utils";
 import { z } from "zod";
@@ -47,6 +48,15 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(
         { error: "Equipo no encontrado" },
         { status: 404 },
+      );
+    }
+
+    // Con una boleta o factura vigente, el total cobrado ya está declarado a SUNAT
+    const liveDocument = await liveDocumentFor(validatedData.equipmentId);
+    if (liveDocument) {
+      return NextResponse.json(
+        { error: liveDocumentMessage(liveDocument, "registrar pagos") },
+        { status: 409 },
       );
     }
 

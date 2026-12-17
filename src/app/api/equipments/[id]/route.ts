@@ -338,6 +338,20 @@ export async function DELETE(request: NextRequest, { params }: RouteParams) {
       );
     }
 
+    // Un comprobante emitido se conserva siempre (también anulado): el equipo tampoco se elimina
+    const issuedDocuments = await prisma.electronicDocument.count({
+      where: { equipmentId: id, facId: { not: null } },
+    });
+    if (issuedDocuments > 0) {
+      return NextResponse.json(
+        {
+          error: "No se puede eliminar el equipo",
+          details: "El equipo tiene comprobantes electrónicos emitidos",
+        },
+        { status: 400 }
+      );
+    }
+
     // Solo permitir eliminar equipos en estado RECEIVED o CANCELLED
     if (!["RECEIVED", "CANCELLED"].includes(equipment.status)) {
       return NextResponse.json(

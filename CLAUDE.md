@@ -63,6 +63,8 @@ Equipment codes are auto-generated as `RJD-YYYYMMDD-NNNN`.
   Boleta or factura is issued once, at the final payment, for the full service total (advances get only the
   internal receipt). Routes: `GET/POST /api/equipments/[id]/electronic-documents`,
   `POST /api/electronic-documents/[id]/retry`, `POST /api/electronic-documents/[id]/refresh`,
+  `POST /api/electronic-documents/[id]/void` (`{reason, creditNote}`; 409 `requires_credit_note` outside the void
+  deadline → confirm and resend with `creditNote: true`),
   `GET /api/electronic-documents/[id]/files/{pdf|xml|cdr}` (`?format=ticket` for the PDF), `GET /api/fac/ruc/[ruc]`;
   UI in `ElectronicDocumentPanel.tsx` (admins only). Webhook receiver `POST /api/fac/webhooks` (public, HMAC
   `X-Signature` checked with `FAC_WEBHOOK_SECRET`, ±5 min; it re-reads the document from system_fac instead of
@@ -74,6 +76,9 @@ Equipment codes are auto-generated as `RJD-YYYYMMDD-NNNN`.
   `FAC_SERIES_INVOICE` (F001), `FAC_SERIES_RECEIPT` (B001), `FAC_SERIES_INVOICE_CREDIT_NOTE` (FC01),
   `FAC_SERIES_RECEIPT_CREDIT_NOTE` (BC01), `FAC_SERVICES_EXEMPT=true` (Amazonía), optional `FAC_WEBHOOK_SECRET`,
   `CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET`. Without the first three the panel shows «no configurada».
+- Live comprobante (`src/lib/fac/status.ts`, `liveDocumentFor`): an issued or in-flight boleta/factura not voided and
+  without an accepted credit note. While one exists, payments can't be created, edited or deleted, the equipment
+  can't be cancelled, and no other comprobante is issued; an equipment with issued comprobantes is never deleted.
 - Schema changes are applied with `npx prisma db push` (the migrations folder is not authoritative).
 - No Node in WSL: run npm inside Docker, e.g.
   `docker run --rm -v "$PWD":/app -w /app -u $(id -u):$(id -g) -e HOME=/tmp node:24-bookworm npm test`
