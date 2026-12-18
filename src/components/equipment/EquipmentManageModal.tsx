@@ -4,7 +4,9 @@
 import { useState, useEffect } from "react";
 import { X, User, Banknote, Save, Loader2 } from "lucide-react";
 import { toast } from "sonner";
+import { useQueryClient } from "@tanstack/react-query";
 import { apiFetch } from "@/lib/api";
+import { invalidatePaymentQueries } from "@/lib/query-invalidation";
 import type { Equipment, PaymentMethod } from "@/types/equipment";
 import { PAYMENT_METHOD_LABELS } from "@/types/equipment";
 
@@ -25,6 +27,7 @@ export default function EquipmentManageModal({
   onClose,
   onSuccess,
 }: EquipmentManageModalProps) {
+  const queryClient = useQueryClient();
   const [technicians, setTechnicians] = useState<Technician[]>([]);
   const [selectedTechnicianId, setSelectedTechnicianId] = useState<string>(
     equipment.assignedTechnicianId || ""
@@ -134,6 +137,7 @@ export default function EquipmentManageModal({
       }
 
       toast.success(existingPayment ? "Pago actualizado" : "Pago registrado");
+      invalidatePaymentQueries(queryClient);
       onSuccess();
     } catch (error) {
       toast.error(

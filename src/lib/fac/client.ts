@@ -31,6 +31,52 @@ export class FacApiError extends Error {
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 
+// Códigos de error de red de Node/undici traducidos para el usuario
+const NETWORK_ERROR_TEXTS: Record<string, string> = {
+  ENOTFOUND: "no se encontró el servidor (DNS)",
+  EAI_AGAIN: "no se pudo resolver el nombre del servidor (DNS)",
+  ECONNREFUSED: "el servidor rechazó la conexión",
+  ECONNRESET: "la conexión se cortó",
+  UND_ERR_SOCKET: "la conexión se cortó",
+  EPIPE: "la conexión se cortó",
+  ETIMEDOUT: "tiempo de espera agotado",
+  UND_ERR_CONNECT_TIMEOUT: "tiempo de espera agotado al conectar",
+  UND_ERR_HEADERS_TIMEOUT: "tiempo de espera agotado",
+  EHOSTUNREACH: "servidor inalcanzable",
+  ENETUNREACH: "red inalcanzable",
+  CERT_HAS_EXPIRED: "el certificado TLS del servidor venció",
+  DEPTH_ZERO_SELF_SIGNED_CERT: "el certificado TLS del servidor no es de confianza",
+  SELF_SIGNED_CERT_IN_CHAIN: "el certificado TLS del servidor no es de confianza",
+  UNABLE_TO_VERIFY_LEAF_SIGNATURE: "no se pudo verificar el certificado TLS del servidor",
+  ERR_TLS_CERT_ALTNAME_INVALID: "el certificado TLS no corresponde al servidor",
+};
+
+function errorCode(value: unknown): string | null {
+  if (!value || typeof value !== "object") return null;
+  const { code, errors } = value as { code?: unknown; errors?: unknown };
+  if (typeof code === "string") return code;
+  // AggregateError (varias direcciones IP): el código está en cada error
+  return Array.isArray(errors) ? errorCode(errors[0]) : null;
+}
+
+/**
+ * Motivo legible de un fallo de fetch (sin red, DNS, timeout, TLS). Nunca incluye el mensaje original, que puede
+ * llevar la URL o el host; solo el código o el nombre del error.
+ */
+export function describeNetworkError(error: unknown): string {
+  if (!(error instanceof Error)) return "error de red desconocido";
+  if (error.name === "TimeoutError") return "tiempo de espera agotado";
+  if (error.name === "AbortError") return "la solicitud fue cancelada";
+
+  const code = errorCode(error.cause) ?? errorCode(error);
+  if (code) return NETWORK_ERROR_TEXTS[code] ?? `error de red (${code})`;
+  // fetch con redirect: "error" falla así ante un 3xx
+  if (error.cause instanceof Error && /redirect/i.test(error.cause.message)) {
+    return "el servidor respondió con una redirección";
+  }
+  return `error de red (${error.name})`;
+}
+
 async function request(path: string, init: RequestInit & { timeoutMs?: number } = {}): Promise<Response> {
   const config = facConfig();
   const headers = new Headers(init.headers);
@@ -51,8 +97,7 @@ async function request(path: string, init: RequestInit & { timeoutMs?: number } 
       signal: AbortSignal.timeout(init.timeoutMs ?? DEFAULT_TIMEOUT_MS),
     });
   } catch (error) {
-    const reason = error instanceof Error ? error.name : "error";
-    throw new FacApiError(`No se pudo conectar con el servicio de facturación (${reason}).`, 0);
+    throw new FacApiError(`No se pudo conectar con el servicio de facturación: ${describeNetworkError(error)}.`, 0);
   }
 
   if (!response.ok) {

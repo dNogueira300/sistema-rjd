@@ -26,7 +26,9 @@ import {
   FileCheck2,
 } from "lucide-react";
 import { toast } from "sonner";
+import { useQueryClient } from "@tanstack/react-query";
 import { apiFetch } from "@/lib/api";
+import { invalidatePaymentQueries } from "@/lib/query-invalidation";
 import { formatPhone } from "@/lib/validations/client";
 import ElectronicDocumentPanel from "@/components/equipment/ElectronicDocumentPanel";
 import type {
@@ -102,6 +104,7 @@ export default function EquipmentManageFullModal({
   onSuccess,
   onEdit,
 }: EquipmentManageFullModalProps) {
+  const queryClient = useQueryClient();
   // Estados
   const [isInitialLoading, setIsInitialLoading] = useState(true);
   const [technicians, setTechnicians] = useState<Technician[]>([]);
@@ -233,6 +236,8 @@ export default function EquipmentManageFullModal({
       toast.success(
         `Estado actualizado a ${EQUIPMENT_STATUS_LABELS[selectedStatus]}`,
       );
+      // Cancelar borra los pagos del equipo
+      invalidatePaymentQueries(queryClient);
       onSuccess();
     } catch (error) {
       toast.error(
@@ -295,6 +300,7 @@ export default function EquipmentManageFullModal({
       toast.success(
         isFirstPayment ? "Pago registrado" : "Pago adicional registrado",
       );
+      invalidatePaymentQueries(queryClient);
       onSuccess();
     } catch (error) {
       toast.error(
@@ -328,6 +334,7 @@ export default function EquipmentManageFullModal({
       }
 
       toast.success("Equipo reactivado correctamente");
+      invalidatePaymentQueries(queryClient);
       onSuccess();
     } catch (error) {
       toast.error(
@@ -336,7 +343,7 @@ export default function EquipmentManageFullModal({
     } finally {
       setIsSavingStatus(false);
     }
-  }, [equipment.id, onSuccess]);
+  }, [equipment.id, onSuccess, queryClient]);
 
   return (
     <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-50 p-4">
