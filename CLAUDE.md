@@ -83,6 +83,11 @@ Equipment codes are auto-generated as `RJD-YYYYMMDD-NNNN`.
 - Live comprobante (`src/lib/fac/status.ts`, `liveDocumentFor`): an issued or in-flight boleta/factura not voided and
   without an accepted credit note. While one exists, payments can't be created, edited or deleted, the equipment
   can't be cancelled, and no other comprobante is issued; an equipment with issued comprobantes is never deleted.
+- After creating, editing or deleting a payment (and after a status change, since cancelling deletes the payments),
+  call `invalidatePaymentQueries(queryClient)` from `src/lib/query-invalidation.ts`: it refreshes transactions,
+  finance metrics, equipments and the «Comprobante electrónico» panel (`["electronic-documents", id]`).
+- Network failures calling system_fac (`src/lib/fac/client.ts`, status 0) carry a readable cause from
+  `describeNetworkError` (DNS, connection refused, timeout, TLS…); never the original message, URL or token.
 - Schema changes are applied with `npx prisma db push` (the migrations folder is not authoritative).
 - No Node in WSL: run npm inside Docker, e.g.
   `docker run --rm -v "$PWD":/app -w /app -u $(id -u):$(id -g) -e HOME=/tmp node:24-bookworm npm test`

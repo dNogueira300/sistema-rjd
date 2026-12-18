@@ -2,6 +2,7 @@
 "use client";
 
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { invalidatePaymentQueries } from "@/lib/query-invalidation";
 import { apiFetch } from "@/lib/api";
 import type {
   TransactionsResponse,
@@ -78,10 +79,8 @@ export function useCreatePayment() {
       return response.json();
     },
     onSuccess: () => {
-      // Invalidar queries relacionadas
-      queryClient.invalidateQueries({ queryKey: ["transactions"] });
-      queryClient.invalidateQueries({ queryKey: ["finance-metrics"] });
-      queryClient.invalidateQueries({ queryKey: ["equipments"] });
+      // Pagos, equipos y el panel del comprobante electrónico
+      invalidatePaymentQueries(queryClient);
     },
   });
 }
@@ -111,10 +110,8 @@ export function useUpdatePayment() {
       return response.json();
     },
     onSuccess: () => {
-      // Invalidar queries relacionadas
-      queryClient.invalidateQueries({ queryKey: ["transactions"] });
-      queryClient.invalidateQueries({ queryKey: ["finance-metrics"] });
-      queryClient.invalidateQueries({ queryKey: ["equipments"] });
+      // Pagos, equipos y el panel del comprobante electrónico
+      invalidatePaymentQueries(queryClient);
     },
   });
 }

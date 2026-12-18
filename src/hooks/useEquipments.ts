@@ -5,6 +5,7 @@ import { useState, useCallback, useMemo } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { apiFetch } from "@/lib/api";
+import { invalidatePaymentQueries } from "@/lib/query-invalidation";
 import type {
   Equipment,
   EquipmentResponse,
@@ -220,8 +221,8 @@ export function useEquipments(options: UseEquipmentsOptions = {}) {
       toast.error(error.message);
     },
     onSuccess: () => {
-      // Solo invalidar queries necesarias
-      queryClient.invalidateQueries({ queryKey: ["equipments"] });
+      // El equipo puede registrarse con un pago (adelanto o total)
+      invalidatePaymentQueries(queryClient);
       toast.success("Equipo registrado exitosamente");
     },
   });
@@ -305,11 +306,8 @@ export function useEquipments(options: UseEquipmentsOptions = {}) {
       toast.error(error.message);
     },
     onSuccess: (data) => {
-      // Invalidar queries específicas
-      queryClient.invalidateQueries({ queryKey: ["equipments"] });
-      queryClient.invalidateQueries({ queryKey: ["equipment"] });
-      queryClient.invalidateQueries({ queryKey: ["finance-metrics"] });
-      queryClient.invalidateQueries({ queryKey: ["transactions"] });
+      // Cancelar borra los pagos del equipo: refrescar también el panel del comprobante
+      invalidatePaymentQueries(queryClient);
       toast.success(data.message || "Estado actualizado exitosamente");
     },
   });
