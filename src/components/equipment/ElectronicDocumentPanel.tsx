@@ -10,6 +10,9 @@ import { apiFetch } from "@/lib/api";
 import { centsToDecimalString } from "@/lib/money";
 import { detractionFor, ANONYMOUS_RECEIPT_LIMIT_CENTS } from "@/lib/fac/payload";
 import { canVoid, creditNoteFor, findLiveDocument } from "@/lib/fac/status";
+import { itemSubtotalCents, itemsTotalCents, parseCents, rucNotice, UNIT_LABELS, type ItemUnit } from "@/lib/fac/form";
+import type { FacRucLookup } from "@/lib/fac/types";
+import { isValidRuc } from "@/lib/peru-ids";
 
 type Kind = "RECEIPT" | "INVOICE";
 
@@ -42,9 +45,14 @@ interface PanelData {
   documents: ElectronicDocumentView[];
 }
 
+type RucLookupResult = Pick<
+  FacRucLookup,
+  "ruc" | "name" | "status" | "condition" | "active" | "habido" | "address" | "district" | "province" | "department" | "warnings"
+>;
+
 interface ItemRow {
   description: string;
-  unit: "ZZ" | "NIU";
+  unit: ItemUnit;
   quantity: string;
   unitPrice: string;
 }
@@ -67,13 +75,6 @@ export const STATUS_LABELS: Record<string, { label: string; className: string }>
   voided: { label: "Anulado", className: "bg-slate-600/40 text-slate-300" },
 };
 
-
-/** Céntimos de un importe escrito en el formulario («120», «120.5», «120.50»); null si no es válido. */
-function parseCents(value: string): number | null {
-  const match = /^(\d+)(?:[.,](\d{1,2}))?$/.exec(value.trim());
-  if (!match) return null;
-  return Number(match[1]) * 100 + Number((match[2] ?? "0").padEnd(2, "0"));
-}
 
 /** Error de las rutas de facturación, con el código de system_fac cuando lo hay (p. ej. requires_credit_note). */
 class PanelError extends Error {
@@ -327,7 +328,9 @@ function IssueForm({
   const [ruc, setRuc] = useState(data.customer.ruc ?? "");
   const [dni, setDni] = useState(data.customer.dni ?? "");
   const [address, setAddress] = useState(data.customer.address ?? "");
-  const [warnings, setWarnings] = useState<string[]>([]);
+  // Datos del padrón de SUNAT del último RUC buscado (se descartan si el RUC cambia)
+  const [found, setFound] = useState<RucLookupResult | null>(null);
+  const [lookupError, setLookupError] = useState<string | null>(null);
   const [items, setItems] = useState<ItemRow[]>([
     {
       description: data.suggestedDescription,
@@ -337,33 +340,35 @@ function IssueForm({
     },
   ]);
 
-  const sumCents = useMemo(
-    () =>
-      items.reduce((sum, item) => {
-        const cents = parseCents(item.unitPrice);
-        const qty = Number(item.quantity);
-        return cents === null || !Number.isInteger(qty) ? Number.NaN : sum + cents * qty;
-      }, 0),
-    [items],
-  );
+  const sumCents = useMemo(() => itemsTotalCents(items), [items]);
   const matchesTotal = sumCents === data.totalCents;
   const detraction = detractionFor(kind, items, data.totalCents, { servicesExempt: data.servicesExempt });
   const needsDni = kind === "RECEIPT" && data.totalCents > ANONYMOUS_RECEIPT_LIMIT_CENTS && !ruc;
+  const rucComplete = ruc.length === 11;
+  const rucInvalid = rucComplete && !isValidRuc(ruc);
+  const notice = found ? rucNotice(found) : null;
 
   const lookup = useMutation({
-    mutationFn: async () =>
-      readJson<{ ruc: { name: string; address: string | null; district: string | null; province: string | null; department: string | null; warnings: string[] } }>(
-        await apiFetch(`/api/fac/ruc/${ruc}`),
-      ),
-    onSuccess: ({ ruc: found }) => {
-      setName(found.name);
-      const place = [found.district, found.province, found.department].filter(Boolean).join(" - ");
-      setAddress([found.address, place].filter(Boolean).join(", "));
-      setWarnings(found.warnings);
-      toast.success("Datos del RUC cargados desde SUNAT");
+    mutationFn: async () => readJson<{ ruc: RucLookupResult }>(await apiFetch(`/api/fac/ruc/${ruc}`)),
+    onMutate: () => {
+      setLookupError(null);
+      setFound(null);
     },
-    onError: (e: Error) => toast.error(e.message),
+    onSuccess: ({ ruc: result }) => {
+      setFound(result);
+      setName(result.name);
+      const place = [result.district, result.province, result.department].filter(Boolean).join(" - ");
+      setAddress([result.address, place].filter(Boolean).join(", "));
+    },
+    onError: (e: Error) => setLookupError(e.message),
   });
+
+  const changeRuc = (value: string) => {
+    const digits = value.replace(/\D/g, "").slice(0, 11);
+    setRuc(digits);
+    if (found && digits !== found.ruc) setFound(null);
+    setLookupError(null);
+  };
 
   const issue = useMutation({
     mutationFn: async () =>
@@ -396,8 +401,11 @@ function IssueForm({
   const setItem = (index: number, patch: Partial<ItemRow>) =>
     setItems((rows) => rows.map((row, i) => (i === index ? { ...row, ...patch } : row)));
 
+  const rucHelpId = "issue-ruc-help";
+  const differenceCents = sumCents === null ? null : data.totalCents - sumCents;
+
   return (
-    <div className="glass-dark p-4 rounded-lg border border-blue-500/40 space-y-4 text-sm">
+    <div className="glass-dark p-4 rounded-lg border border-blue-500/40 space-y-5 text-sm">
       <div className="flex gap-2">
         {(["RECEIPT", "INVOICE"] as const).map((option) => (
           <button
@@ -411,96 +419,212 @@ function IssueForm({
         ))}
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-        <label className="space-y-1">
-          <span className="text-xs text-slate-400">RUC {kind === "INVOICE" ? "*" : "(opcional)"}</span>
-          <div className="flex gap-2">
+      {/* Cliente */}
+      <section className="space-y-3">
+        <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-400">Datos del cliente</h4>
+
+        <div className="space-y-1">
+          <label htmlFor="issue-ruc" className="text-xs text-slate-400">
+            RUC {kind === "INVOICE" ? "*" : "(opcional)"}
+          </label>
+          <div className="flex flex-col sm:flex-row gap-2">
             <input
-              className="input-dark w-full"
+              id="issue-ruc"
+              className={`input-dark w-full sm:flex-1 ${lookupError || rucInvalid ? "border-red-500" : ""}`}
               inputMode="numeric"
               value={ruc}
-              onChange={(e) => setRuc(e.target.value.replace(/\D/g, "").slice(0, 11))}
+              onChange={(e) => changeRuc(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && rucComplete && !rucInvalid) {
+                  e.preventDefault();
+                  lookup.mutate();
+                }
+              }}
               placeholder="11 dígitos"
+              aria-invalid={lookupError || rucInvalid ? true : undefined}
+              aria-describedby={rucHelpId}
             />
             <button
               type="button"
               onClick={() => lookup.mutate()}
-              disabled={ruc.length !== 11 || lookup.isPending}
-              className="px-3 rounded-lg bg-slate-700 hover:bg-slate-600 text-slate-200 disabled:opacity-50"
-              title="Buscar en el padrón de SUNAT"
+              disabled={!rucComplete || rucInvalid || lookup.isPending}
+              className="shrink-0 px-4 py-2 rounded-lg bg-blue-600/20 border border-blue-500/50 text-blue-200 hover:bg-blue-600/30 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
             >
               {lookup.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Search className="w-4 h-4" />}
+              {lookup.isPending ? "Buscando…" : "Buscar en SUNAT"}
             </button>
           </div>
-        </label>
-        {kind === "RECEIPT" && (
-          <label className="space-y-1">
-            <span className="text-xs text-slate-400">DNI {needsDni ? "* (boleta de más de S/ 700)" : "(opcional)"}</span>
-            <input
-              className="input-dark w-full"
-              inputMode="numeric"
-              value={dni}
-              onChange={(e) => setDni(e.target.value.replace(/\D/g, "").slice(0, 8))}
-              placeholder="8 dígitos"
-            />
-          </label>
-        )}
-        <label className="space-y-1 md:col-span-2">
-          <span className="text-xs text-slate-400">{kind === "INVOICE" ? "Razón social *" : "Nombre"}</span>
-          <input className="input-dark w-full" value={name} onChange={(e) => setName(e.target.value)} />
-        </label>
-        <label className="space-y-1 md:col-span-2">
-          <span className="text-xs text-slate-400">Dirección (opcional)</span>
-          <input className="input-dark w-full" value={address} onChange={(e) => setAddress(e.target.value)} />
-        </label>
-      </div>
-
-      {warnings.length > 0 && (
-        <div className="text-xs text-amber-300 flex gap-2">
-          <AlertTriangle className="w-4 h-4 shrink-0" />
-          <div>{warnings.join(" ")} SUNAT acepta la factura, pero el cliente no podrá usar el crédito fiscal.</div>
+          <div id={rucHelpId} aria-live="polite">
+            {lookupError ? (
+              <p className="text-xs text-red-400">{lookupError}</p>
+            ) : rucInvalid ? (
+              <p className="text-xs text-red-400">El dígito verificador del RUC no es válido.</p>
+            ) : (
+              !found && (
+                <p className="text-xs text-slate-500">
+                  Busca el RUC para completar la razón social y la dirección desde el padrón de SUNAT.
+                </p>
+              )
+            )}
+          </div>
         </div>
-      )}
 
-      <div className="space-y-2">
-        <div className="text-xs text-slate-400">Detalle (servicio = ZZ, bien = NIU)</div>
-        {items.map((item, index) => (
-          <div key={index} className="grid grid-cols-12 gap-2 items-center">
-            <input
-              className="input-dark col-span-12 md:col-span-6"
-              value={item.description}
-              onChange={(e) => setItem(index, { description: e.target.value })}
-            />
-            <select
-              className="input-dark col-span-3 md:col-span-2"
-              value={item.unit}
-              onChange={(e) => setItem(index, { unit: e.target.value as "ZZ" | "NIU" })}
-            >
-              <option value="ZZ">Servicio</option>
-              <option value="NIU">Bien</option>
-            </select>
-            <input
-              className="input-dark col-span-2 md:col-span-1"
-              inputMode="numeric"
-              value={item.quantity}
-              onChange={(e) => setItem(index, { quantity: e.target.value.replace(/\D/g, "") })}
-            />
-            <input
-              className="input-dark col-span-5 md:col-span-2"
-              inputMode="decimal"
-              value={item.unitPrice}
-              onChange={(e) => setItem(index, { unitPrice: e.target.value })}
-            />
-            <button
-              type="button"
-              onClick={() => setItems((rows) => rows.filter((_, i) => i !== index))}
-              disabled={items.length === 1}
-              className="col-span-2 md:col-span-1 text-slate-400 hover:text-red-400 disabled:opacity-30"
-            >
-              <Trash2 className="w-4 h-4 mx-auto" />
-            </button>
+        {found && notice && (
+          <div
+            className={`rounded-lg border p-3 space-y-2 ${
+              notice.alert ? "border-amber-500/60 bg-amber-500/10" : "border-emerald-600/40 bg-emerald-600/5"
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-300">Padrón de SUNAT · RUC {found.ruc}</span>
+              <div className="flex gap-2">
+                <StateBadge label="Estado" value={notice.status.label} ok={notice.status.ok} />
+                <StateBadge label="Condición" value={notice.condition.label} ok={notice.condition.ok} />
+              </div>
+            </div>
+            <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs">
+              <dt className="text-slate-500">Razón social</dt>
+              <dd className="text-slate-200">{found.name}</dd>
+              <dt className="text-slate-500">Dirección</dt>
+              <dd className="text-slate-200">
+                {[found.address, [found.district, found.province, found.department].filter(Boolean).join(" - ")]
+                  .filter(Boolean)
+                  .join(", ") || "Sin dirección registrada"}
+              </dd>
+            </dl>
+            {notice.alert && (
+              <div role="alert" className="flex gap-2 rounded-md bg-amber-500/15 p-2 text-amber-200">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <div className="text-xs space-y-1">
+                  <p className="font-semibold">
+                    Atención: el contribuyente {!found.active ? `no está ACTIVO (${found.status})` : ""}
+                    {!found.active && !found.habido ? " y " : ""}
+                    {!found.habido ? `está ${found.condition}` : ""}.
+                  </p>
+                  {found.warnings.length > 0 && <p>{found.warnings.join(" ")}</p>}
+                  {kind === "INVOICE" && (
+                    <p>SUNAT acepta la factura, pero el cliente no podrá usar el crédito fiscal.</p>
+                  )}
+                </div>
+              </div>
+            )}
+            <p className="text-xs text-slate-500">Puedes corregir la razón social y la dirección abajo.</p>
           </div>
-        ))}
+        )}
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          {kind === "RECEIPT" && (
+            <label className="space-y-1">
+              <span className="text-xs text-slate-400">DNI {needsDni ? "* (boleta de más de S/ 700)" : "(opcional)"}</span>
+              <input
+                className="input-dark w-full"
+                inputMode="numeric"
+                value={dni}
+                onChange={(e) => setDni(e.target.value.replace(/\D/g, "").slice(0, 8))}
+                placeholder="8 dígitos"
+              />
+            </label>
+          )}
+          <label className="space-y-1 md:col-span-2">
+            <span className="text-xs text-slate-400">{kind === "INVOICE" ? "Razón social *" : "Nombre"}</span>
+            <input className="input-dark w-full" value={name} onChange={(e) => setName(e.target.value)} />
+          </label>
+          <label className="space-y-1 md:col-span-2">
+            <span className="text-xs text-slate-400">Dirección (opcional)</span>
+            <input className="input-dark w-full" value={address} onChange={(e) => setAddress(e.target.value)} />
+          </label>
+        </div>
+      </section>
+
+      {/* Detalle: una fila por ítem en pantallas anchas; en angostas la descripción va en su propia fila */}
+      <section className="space-y-2 @container">
+        <div className="flex items-baseline justify-between gap-2">
+          <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-400">Detalle</h4>
+          <span className="text-xs text-slate-500">Servicio: mano de obra · Producto: repuestos o bienes</span>
+        </div>
+
+        <div className={`hidden @2xl:grid ${DETAIL_GRID} text-xs text-slate-400 px-1`} aria-hidden="true">
+          <span>Descripción</span>
+          <span>Tipo</span>
+          <span className="text-right">Cantidad</span>
+          <span className="text-right">Precio unitario</span>
+          <span className="text-right">Subtotal</span>
+          <span />
+        </div>
+
+        {items.map((item, index) => {
+          const subtotal = itemSubtotalCents(item);
+          const label = (text: string) => <span className="text-xs text-slate-500 @2xl:sr-only">{text}</span>;
+          return (
+            <div
+              key={index}
+              className={`grid grid-cols-2 sm:grid-cols-4 gap-2 rounded-lg border border-slate-700 p-2 @2xl:border-0 @2xl:p-0 @2xl:items-center ${DETAIL_GRID_WIDE}`}
+            >
+              <label className="col-span-2 sm:col-span-4 @2xl:col-span-1 space-y-1">
+                {label("Descripción")}
+                <input
+                  className="input-dark w-full"
+                  value={item.description}
+                  onChange={(e) => setItem(index, { description: e.target.value })}
+                  placeholder="Descripción del servicio o producto"
+                  title={item.description}
+                />
+              </label>
+              <label className="space-y-1">
+                {label("Tipo")}
+                <select
+                  className="input-dark w-full"
+                  value={item.unit}
+                  onChange={(e) => setItem(index, { unit: e.target.value as ItemUnit })}
+                >
+                  {(Object.keys(UNIT_LABELS) as ItemUnit[]).map((unit) => (
+                    <option key={unit} value={unit}>
+                      {UNIT_LABELS[unit]}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="space-y-1">
+                {label("Cantidad")}
+                <input
+                  className="input-dark w-full text-right"
+                  inputMode="numeric"
+                  value={item.quantity}
+                  onChange={(e) => setItem(index, { quantity: e.target.value.replace(/\D/g, "") })}
+                />
+              </label>
+              <label className="space-y-1">
+                {label("Precio unitario (S/)")}
+                <input
+                  className="input-dark w-full text-right"
+                  inputMode="decimal"
+                  value={item.unitPrice}
+                  onChange={(e) => setItem(index, { unitPrice: e.target.value })}
+                  placeholder="0.00"
+                />
+              </label>
+              <div className="space-y-1">
+                {label("Subtotal")}
+                <div className="py-2 text-right text-slate-200 tabular-nums">
+                  {subtotal === null ? "—" : `S/ ${centsToDecimalString(subtotal)}`}
+                </div>
+              </div>
+              <div className="col-span-2 sm:col-span-4 @2xl:col-span-1 flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setItems((rows) => rows.filter((_, i) => i !== index))}
+                  disabled={items.length === 1}
+                  className="p-2 text-slate-400 hover:text-red-400 disabled:opacity-30"
+                  aria-label={`Quitar ítem ${index + 1}`}
+                  title="Quitar ítem"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          );
+        })}
+
         <button
           type="button"
           onClick={() => setItems((rows) => [...rows, { description: "", unit: "NIU", quantity: "1", unitPrice: "" }])}
@@ -508,10 +632,25 @@ function IssueForm({
         >
           <Plus className="w-3 h-3" /> Agregar ítem
         </button>
-        <div className={`text-xs ${matchesTotal ? "text-slate-400" : "text-red-400"}`}>
-          Suma: S/ {Number.isNaN(sumCents) ? "—" : centsToDecimalString(sumCents)} · Total del servicio: S/{" "}
-          {centsToDecimalString(data.totalCents)}
-          {data.servicesExempt ? " · Servicio exonerado del IGV (Amazonía)" : ""}
+
+        <div className="border-t border-slate-700 pt-2 space-y-1 text-xs">
+          <div className="flex justify-between text-slate-300">
+            <span>Suma del detalle</span>
+            <span className={`tabular-nums font-medium ${matchesTotal ? "text-slate-100" : "text-red-400"}`}>
+              S/ {sumCents === null ? "—" : centsToDecimalString(sumCents)}
+            </span>
+          </div>
+          <div className="flex justify-between text-slate-400">
+            <span>Total del servicio{data.servicesExempt ? " (exonerado del IGV, Amazonía)" : ""}</span>
+            <span className="tabular-nums">S/ {centsToDecimalString(data.totalCents)}</span>
+          </div>
+          {!matchesTotal && (
+            <p className="text-red-400">
+              {differenceCents === null
+                ? "Revisa la cantidad y el precio de cada ítem."
+                : `La suma debe ser igual al total del servicio (${differenceCents > 0 ? "faltan" : "sobran"} S/ ${centsToDecimalString(Math.abs(differenceCents))}).`}
+            </p>
+          )}
         </div>
         {detraction && (
           <div className="text-xs text-amber-300">
@@ -519,7 +658,7 @@ function IssueForm({
             detracción en la cuenta del Banco de la Nación.
           </div>
         )}
-      </div>
+      </section>
 
       <div className="flex gap-2">
         <button
@@ -541,6 +680,22 @@ function IssueForm({
         </button>
       </div>
     </div>
+  );
+}
+
+// Columnas del detalle en pantallas anchas: la descripción ocupa todo el espacio que queda
+const DETAIL_GRID = "grid-cols-[minmax(0,1fr)_7.5rem_5rem_7.5rem_7rem_2.5rem] gap-2";
+const DETAIL_GRID_WIDE = "@2xl:grid-cols-[minmax(0,1fr)_7.5rem_5rem_7.5rem_7rem_2.5rem]";
+
+function StateBadge({ label, value, ok }: { label: string; value: string; ok: boolean }) {
+  return (
+    <span
+      className={`px-2 py-0.5 rounded text-xs font-medium ${
+        ok ? "bg-emerald-500/20 text-emerald-300" : "bg-red-500/20 text-red-300"
+      }`}
+    >
+      {label}: {value}
+    </span>
   );
 }
 

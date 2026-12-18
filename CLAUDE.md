@@ -70,7 +70,8 @@ Equipment codes are auto-generated as `RJD-YYYYMMDD-NNNN`.
   `POST /api/electronic-documents/[id]/void` (`{reason, creditNote}`; 409 `requires_credit_note` outside the void
   deadline → confirm and resend with `creditNote: true`),
   `GET /api/electronic-documents/[id]/files/{pdf|xml|cdr}` (`?format=ticket` for the PDF), `GET /api/fac/ruc/[ruc]`;
-  UI in `ElectronicDocumentPanel.tsx` (admins only). Webhook receiver `POST /api/fac/webhooks` (public, HMAC
+  UI in `ElectronicDocumentPanel.tsx` (admins only); the issue form's pure helpers (`parseCents`, line subtotals in
+  cents, `UNIT_LABELS` «Servicio»/«Producto» for ZZ/NIU, `rucNotice` for ACTIVO/HABIDO) live in `src/lib/fac/form.ts`. Webhook receiver `POST /api/fac/webhooks` (public, HMAC
   `X-Signature` checked with `FAC_WEBHOOK_SECRET`, ±5 min; it re-reads the document from system_fac instead of
   trusting the event body). Register it in system_fac with
   `php artisan fac:client:webhook "<cliente>" https://<dominio>/api/fac/webhooks` and copy the secret it prints. Each request is saved as `ElectronicDocument` «requested» with its Idempotency-Key before calling
