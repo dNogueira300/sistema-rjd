@@ -26,12 +26,20 @@ import {
 import {
   createEquipmentSchema,
   updateEquipmentSchema,
+  REPORTED_FLAW_MIN,
 } from "@/lib/validations/equipment";
 import {
   createClientSchema,
   formatPhone,
-  formatRUC,
 } from "@/lib/validations/client";
+import { fieldErrors, firstErrorField, touchedErrors, validateFields } from "@/lib/form-errors";
+import ClientFields, {
+  CLIENT_FIELD_ORDER,
+  EMPTY_CLIENT,
+  clientFieldId,
+  type ClientField,
+} from "@/components/clients/ClientFields";
+import type { CreateClientData, ClientFormErrors } from "@/types/client";
 import { apiFetch } from "@/lib/api";
 import type {
   Equipment,
@@ -55,11 +63,20 @@ interface Technician {
   email: string;
 }
 
-interface CreateClientData {
-  name: string;
-  phone: string;
-  ruc?: string;
-}
+// Campos del equipo en el orden en que aparecen (paso 1: cliente; paso 2: el resto), para enfocar el primer error
+const EQUIPMENT_FIELD_ORDER = [
+  "customerId",
+  "type",
+  "brand",
+  "model",
+  "serialNumber",
+  "accessories",
+  "reportedFlaw",
+  "serviceType",
+  "others",
+] as const;
+type EquipmentField = (typeof EQUIPMENT_FIELD_ORDER)[number];
+const equipmentFieldId = (field: EquipmentField) => `equipment-${field}`;
 
 type PaymentMethod = "CASH" | "YAPE" | "PLIN" | "TRANSFER";
 type PaymentType = "none" | "advance" | "full";
@@ -190,11 +207,10 @@ export default function EquipmentForm({
   const [isCreatingClient, setIsCreatingClient] = useState(false);
 
   // Estado del formulario de nuevo cliente
-  const [newClientData, setNewClientData] = useState<CreateClientData>({
-    name: "",
-    phone: "",
-    ruc: "",
-  });
+  const [newClientData, setNewClientData] = useState<CreateClientData>(EMPTY_CLIENT);
+  const [clientApiError, setClientApiError] = useState<string | null>(null);
+  // Campo a enfocar después de cambiar de paso (el input aún no existe al momento de validar)
+  const [pendingFocus, setPendingFocus] = useState<string | null>(null);
   const [clientTouched, setClientTouched] = useState<Record<string, boolean>>(
     {}
   );
@@ -308,52 +324,35 @@ export default function EquipmentForm({
     }
   }, [equipment, selectedCustomer]);
 
-  // Validación de cliente nuevo
-  const clientErrors = useMemo(() => {
-    const errors: Record<string, string> = {};
-    if (clientMode !== "create") return errors;
-
-    try {
-      createClientSchema.parse(newClientData);
-    } catch (error: unknown) {
-      if (error && typeof error === "object" && "errors" in error) {
-        const zodError = error as {
-          errors: Array<{ path: string[]; message: string }>;
-        };
-        zodError.errors.forEach((err) => {
-          const field = err.path[0];
-          if (clientTouched[field]) {
-            errors[field] = err.message;
-          }
-        });
-      }
-    }
-    return errors;
-  }, [newClientData, clientTouched, clientMode]);
+  // Validación de cliente nuevo (mismo esquema que el módulo Clientes)
+  const clientErrors = useMemo<ClientFormErrors>(
+    () =>
+      clientMode === "create"
+        ? touchedErrors(validateFields(createClientSchema, newClientData), clientTouched)
+        : {},
+    [newClientData, clientTouched, clientMode]
+  );
 
   // Validación del formulario de equipo
-  const errors = useMemo<EquipmentFormErrors>(() => {
-    const newErrors: EquipmentFormErrors = {};
+  const errors = useMemo<EquipmentFormErrors>(
+    () =>
+      touchedErrors(
+        validateFields(isEditing ? updateEquipmentSchema : createEquipmentSchema, formData),
+        touched
+      ),
+    [formData, touched, isEditing]
+  );
 
-    try {
-      const schema = isEditing ? updateEquipmentSchema : createEquipmentSchema;
-      schema.parse(formData);
-    } catch (error: unknown) {
-      if (error && typeof error === "object" && "errors" in error) {
-        const zodError = error as {
-          errors: Array<{ path: string[]; message: string }>;
-        };
-        zodError.errors.forEach((err) => {
-          const field = err.path[0] as keyof EquipmentFormErrors;
-          if (touched[field]) {
-            newErrors[field] = err.message;
-          }
-        });
-      }
+  // Enfocar el campo pendiente cuando ya está en pantalla
+  useEffect(() => {
+    if (!pendingFocus) return;
+    const element = document.getElementById(pendingFocus);
+    if (element) {
+      element.focus();
+      element.scrollIntoView({ block: "center", behavior: "smooth" });
     }
-
-    return newErrors;
-  }, [formData, touched, isEditing]);
+    setPendingFocus(null);
+  }, [pendingFocus, currentStep, clientMode]);
 
   // Búsqueda de clientes
   const searchCustomers = useCallback(async (query: string) => {
@@ -406,11 +405,15 @@ export default function EquipmentForm({
 
   // Crear nuevo cliente
   const handleCreateClient = useCallback(async () => {
-    setClientTouched({ name: true, phone: true, ruc: true });
+    setClientTouched(
+      Object.fromEntries(CLIENT_FIELD_ORDER.map((field) => [field, true]))
+    );
+    setClientApiError(null);
 
-    try {
-      createClientSchema.parse(newClientData);
-    } catch {
+    const parsed = createClientSchema.safeParse(newClientData);
+    if (!parsed.success) {
+      const field = firstErrorField(fieldErrors(parsed.error), CLIENT_FIELD_ORDER);
+      if (field) setPendingFocus(clientFieldId("equipment-client", field));
       return;
     }
 
@@ -419,7 +422,7 @@ export default function EquipmentForm({
       const response = await apiFetch("/api/clients", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(newClientData),
+        body: JSON.stringify(parsed.data),
       });
 
       if (response.ok) {
@@ -427,14 +430,15 @@ export default function EquipmentForm({
         setSelectedCustomer(data.client);
         setFormData((prev) => ({ ...prev, customerId: data.client.id }));
         setClientMode("search");
-        setNewClientData({ name: "", phone: "", ruc: "" });
+        setNewClientData(EMPTY_CLIENT);
         setClientTouched({});
       } else {
-        const error = await response.json();
-        console.error("Error creando cliente:", error);
+        const error = await response.json().catch(() => ({}));
+        setClientApiError(error.error || "No se pudo crear el cliente");
       }
     } catch (error) {
       console.error("Error creando cliente:", error);
+      setClientApiError("No se pudo crear el cliente");
     } finally {
       setIsCreatingClient(false);
     }
@@ -442,35 +446,15 @@ export default function EquipmentForm({
 
   // Handlers para el formulario de cliente nuevo
   const handleClientInputChange = useCallback(
-    (field: keyof CreateClientData, value: string) => {
+    (field: ClientField, value: string) => {
       setNewClientData((prev) => ({ ...prev, [field]: value }));
     },
     []
   );
 
-  const handleClientBlur = useCallback((field: string) => {
+  const handleClientBlur = useCallback((field: ClientField) => {
     setClientTouched((prev) => ({ ...prev, [field]: true }));
   }, []);
-
-  const handlePhoneChange = useCallback(
-    (value: string) => {
-      const cleanValue = value.replace(/\D/g, "");
-      if (cleanValue.length <= 9) {
-        handleClientInputChange("phone", cleanValue);
-      }
-    },
-    [handleClientInputChange]
-  );
-
-  const handleRUCChange = useCallback(
-    (value: string) => {
-      const cleanValue = value.replace(/\D/g, "");
-      if (cleanValue.length <= 11) {
-        handleClientInputChange("ruc", cleanValue);
-      }
-    },
-    [handleClientInputChange]
-  );
 
   // Handlers para el formulario de equipo
   const handleInputChange = useCallback(
@@ -519,12 +503,24 @@ export default function EquipmentForm({
       if (currentStep === 1 && (selectedCustomer || formData.customerId)) {
         setStep1Completed(true);
         setCurrentStep(2);
-      } else if (currentStep === 2 && formData.reportedFlaw) {
+      } else if (currentStep === 2) {
+        // Validar los campos del paso 2 antes de avanzar y mostrar qué falta
+        const stepErrors = validateFields(createEquipmentSchema, formData);
+        delete stepErrors.customerId;
+        const field = firstErrorField(stepErrors, EQUIPMENT_FIELD_ORDER);
+        if (field) {
+          setTouched((prev) => ({
+            ...prev,
+            ...Object.fromEntries(Object.keys(stepErrors).map((f) => [f, true])),
+          }));
+          setPendingFocus(equipmentFieldId(field));
+          return;
+        }
         setStep2Completed(true);
         setCurrentStep(3);
       }
     },
-    [currentStep, selectedCustomer, formData.customerId, formData.reportedFlaw]
+    [currentStep, selectedCustomer, formData]
   );
 
   const handlePrevStep = useCallback(() => {
@@ -593,30 +589,17 @@ export default function EquipmentForm({
 
         onSubmit(validatedData, extraData);
       } catch (error: unknown) {
-        // Manejar errores de Zod y mostrarlos al usuario
-        if (error && typeof error === "object" && "errors" in error) {
-          const zodError = error as {
-            errors: Array<{ path: string[]; message: string }>;
-          };
-
-          // Marcar todos los campos con errores como tocados
-          const errorFields: Record<string, boolean> = {};
-          zodError.errors.forEach((err) => {
-            const field = err.path[0];
-            if (field) {
-              errorFields[field] = true;
-            }
-          });
-          setTouched((prev) => ({ ...prev, ...errorFields }));
-
-          // Si hay error en reportedFlaw, volver al paso 2
-          const hasFlawError = zodError.errors.some(
-            (err) => err.path[0] === "reportedFlaw"
-          );
-          if (hasFlawError && !isEditing) {
-            setCurrentStep(2);
-          }
+        // Mostrar los errores junto a cada campo y llevar al primero (cambiando de paso si hace falta)
+        const fieldsWithError = fieldErrors(error);
+        setTouched((prev) => ({
+          ...prev,
+          ...Object.fromEntries(Object.keys(fieldsWithError).map((f) => [f, true])),
+        }));
+        const field = firstErrorField(fieldsWithError, EQUIPMENT_FIELD_ORDER);
+        if (field && !isEditing) {
+          setCurrentStep(field === "customerId" ? 1 : 2);
         }
+        if (field) setPendingFocus(equipmentFieldId(field));
       }
     },
     [
@@ -631,17 +614,9 @@ export default function EquipmentForm({
 
   // Validaciones
   const isStep1Valid = !!selectedCustomer || !!formData.customerId;
-  // Paso 2 válido si hay descripción de falla (mínimo 1 caracter para avanzar, la validación completa se hace al submit)
-  const isStep2Valid =
-    !!formData.reportedFlaw && formData.reportedFlaw.trim().length > 0;
-  const isClientFormValid =
-    clientMode === "create" &&
-    newClientData.name &&
-    newClientData.phone &&
-    Object.keys(clientErrors).length === 0;
-  const hasErrors = Object.keys(errors).length > 0;
-  const isFormValid =
-    !hasErrors && formData.customerId && formData.reportedFlaw;
+  // Los botones Siguiente / Registrar quedan activos: al pulsarlos validan, muestran el error y enfocan el campo
+  const flawLength = formData.reportedFlaw.trim().length;
+  const flawMissing = Math.max(0, REPORTED_FLAW_MIN - flawLength);
   const availableServices = serviceTypes[formData.type] || [];
   // Solo mostrar input personalizado cuando se selecciona "Otro" explícitamente
   const showCustomServiceInput = isOtroSelected;
@@ -815,6 +790,7 @@ export default function EquipmentForm({
                         <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 z-10" />
                         <input
                           type="text"
+                          id={equipmentFieldId("customerId")}
                           value={searchQuery}
                           onChange={(e) => handleSearchChange(e.target.value)}
                           className="w-full bg-slate-800 border border-slate-600 rounded-xl py-3 pl-10 pr-10 text-slate-100 placeholder-slate-400 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20"
@@ -879,87 +855,25 @@ export default function EquipmentForm({
                   {/* Modo crear cliente */}
                   {clientMode === "create" && (
                     <div className="space-y-4">
-                      <div>
-                        <label className="text-sm font-medium text-slate-200 flex items-center space-x-2 mb-2">
-                          <User className="w-4 h-4 text-blue-400" />
-                          <span>Nombre Completo *</span>
-                        </label>
-                        <input
-                          type="text"
-                          value={newClientData.name}
-                          onChange={(e) =>
-                            handleClientInputChange("name", e.target.value)
-                          }
-                          onBlur={() => handleClientBlur("name")}
-                          className={`input-dark w-full ${
-                            clientErrors.name ? "border-red-500" : ""
-                          }`}
-                          placeholder="Ingresa el nombre completo"
-                          disabled={isCreatingClient}
-                        />
-                        {clientErrors.name && (
-                          <p className="text-red-400 text-xs mt-1">
-                            {clientErrors.name}
-                          </p>
-                        )}
-                      </div>
+                      <ClientFields
+                        idPrefix="equipment-client"
+                        value={newClientData}
+                        onChange={handleClientInputChange}
+                        onBlur={handleClientBlur}
+                        errors={clientErrors}
+                        disabled={isCreatingClient}
+                      />
 
-                      <div>
-                        <label className="text-sm font-medium text-slate-200 flex items-center space-x-2 mb-2">
-                          <Phone className="w-4 h-4 text-green-400" />
-                          <span>Teléfono *</span>
-                        </label>
-                        <div className="input-group">
-                          <span className="input-group-prefix">+51</span>
-                          <input
-                            type="tel"
-                            value={
-                              newClientData.phone
-                                ? formatPhone(newClientData.phone)
-                                : ""
-                            }
-                            onChange={(e) => handlePhoneChange(e.target.value)}
-                            onBlur={() => handleClientBlur("phone")}
-                            className={`input-group-input ${
-                              clientErrors.phone ? "border-red-500" : ""
-                            }`}
-                            placeholder="987 654 321"
-                            disabled={isCreatingClient}
-                          />
-                        </div>
-                        {clientErrors.phone && (
-                          <p className="text-red-400 text-xs mt-1">
-                            {clientErrors.phone}
-                          </p>
-                        )}
-                      </div>
-
-                      <div>
-                        <label className="text-sm font-medium text-slate-200 flex items-center space-x-2 mb-2">
-                          <FileText className="w-4 h-4 text-yellow-400" />
-                          <span>RUC (opcional)</span>
-                        </label>
-                        <input
-                          type="text"
-                          value={
-                            newClientData.ruc
-                              ? formatRUC(newClientData.ruc)
-                              : ""
-                          }
-                          onChange={(e) => handleRUCChange(e.target.value)}
-                          onBlur={() => handleClientBlur("ruc")}
-                          className={`input-dark w-full ${
-                            clientErrors.ruc ? "border-red-500" : ""
-                          }`}
-                          placeholder="10 o 20 + 9 dígitos"
-                          disabled={isCreatingClient}
-                        />
-                      </div>
+                      {clientApiError && (
+                        <p role="alert" className="text-red-400 text-sm">
+                          {clientApiError}
+                        </p>
+                      )}
 
                       <button
                         type="button"
                         onClick={handleCreateClient}
-                        disabled={!isClientFormValid || isCreatingClient}
+                        disabled={isCreatingClient}
                         className="w-full btn-primary-dark py-3 rounded-xl disabled:opacity-50 flex items-center justify-center gap-2"
                       >
                         {isCreatingClient ? (
@@ -1049,6 +963,7 @@ export default function EquipmentForm({
                   </label>
                   <input
                     type="text"
+                    id={equipmentFieldId("brand")}
                     value={formData.brand || ""}
                     onChange={(e) => handleInputChange("brand", e.target.value)}
                     className="input-dark w-full"
@@ -1063,6 +978,7 @@ export default function EquipmentForm({
                   </label>
                   <input
                     type="text"
+                    id={equipmentFieldId("model")}
                     value={formData.model || ""}
                     onChange={(e) => handleInputChange("model", e.target.value)}
                     className="input-dark w-full"
@@ -1081,6 +997,7 @@ export default function EquipmentForm({
                   </label>
                   <input
                     type="text"
+                    id={equipmentFieldId("serialNumber")}
                     value={formData.serialNumber || ""}
                     onChange={(e) =>
                       handleInputChange("serialNumber", e.target.value)
@@ -1097,6 +1014,7 @@ export default function EquipmentForm({
                   </label>
                   <input
                     type="text"
+                    id={equipmentFieldId("accessories")}
                     value={formData.accessories || ""}
                     onChange={(e) =>
                       handleInputChange("accessories", e.target.value)
@@ -1110,11 +1028,17 @@ export default function EquipmentForm({
 
               {/* Falla Reportada - ANTES del tipo de servicio */}
               <div>
-                <label className="text-sm font-medium text-slate-200 flex items-center space-x-2 mb-2">
+                <label
+                  htmlFor={equipmentFieldId("reportedFlaw")}
+                  className="text-sm font-medium text-slate-200 flex items-center space-x-2 mb-2"
+                >
                   <AlertCircle className="w-4 h-4 text-red-400" />
-                  <span>Falla Reportada *</span>
+                  <span>Falla Reportada * (mínimo {REPORTED_FLAW_MIN} caracteres)</span>
                 </label>
                 <textarea
+                  id={equipmentFieldId("reportedFlaw")}
+                  aria-invalid={errors.reportedFlaw ? true : undefined}
+                  aria-describedby="equipment-reportedFlaw-help"
                   value={formData.reportedFlaw}
                   onChange={(e) =>
                     handleInputChange("reportedFlaw", e.target.value)
@@ -1126,14 +1050,30 @@ export default function EquipmentForm({
                   placeholder="Describe la falla o problema reportado por el cliente..."
                   disabled={isLoading}
                 />
-                <div className="flex justify-between mt-1">
-                  {errors.reportedFlaw && (
+                <div
+                  id="equipment-reportedFlaw-help"
+                  className="flex justify-between gap-2 mt-1"
+                >
+                  {errors.reportedFlaw ? (
                     <p className="text-red-400 text-xs">
                       {errors.reportedFlaw}
+                      {flawMissing > 0 && flawLength > 0
+                        ? ` (faltan ${flawMissing})`
+                        : ""}
                     </p>
+                  ) : (
+                    flawMissing > 0 && (
+                      <p className="text-slate-400 text-xs">
+                        Faltan {flawMissing} caracteres para el mínimo
+                      </p>
+                    )
                   )}
-                  <span className="text-xs text-slate-500 ml-auto">
-                    {formData.reportedFlaw.length}/500
+                  <span
+                    className={`text-xs ml-auto shrink-0 ${
+                      flawMissing > 0 ? "text-amber-400" : "text-slate-500"
+                    }`}
+                  >
+                    {flawLength}/500
                   </span>
                 </div>
               </div>
@@ -1188,6 +1128,7 @@ export default function EquipmentForm({
                   <span>Otros</span>
                 </label>
                 <textarea
+                  id={equipmentFieldId("others")}
                   value={formData.others || ""}
                   onChange={(e) => handleInputChange("others", e.target.value)}
                   className="input-dark w-full min-h-20 resize-y"
@@ -1435,7 +1376,6 @@ export default function EquipmentForm({
             <button
               type="button"
               onClick={handleNextStep}
-              disabled={!isStep2Valid}
               className="flex-1 btn-primary-dark py-3 px-4 rounded-xl disabled:opacity-50 flex items-center justify-center gap-2"
             >
               Siguiente
@@ -1446,7 +1386,7 @@ export default function EquipmentForm({
               type="submit"
               form="equipment-form"
               className="flex-1 btn-primary-dark py-3 px-4 rounded-xl disabled:opacity-50"
-              disabled={isLoading || !isFormValid}
+              disabled={isLoading}
             >
               {isLoading ? (
                 <div className="flex items-center justify-center space-x-2">

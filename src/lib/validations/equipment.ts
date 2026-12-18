@@ -1,6 +1,9 @@
 // src/lib/validations/equipment.ts
 import { z } from "zod";
 
+/** Mínimo de caracteres de la falla reportada (se muestra en el formulario). */
+export const REPORTED_FLAW_MIN = 5;
+
 // Enums de validación
 const equipmentTypeEnum = z.enum(["PC", "LAPTOP", "PRINTER", "PLOTTER", "OTHER"]);
 const equipmentStatusEnum = z.enum(["RECEIVED", "REPAIR", "REPAIRED", "DELIVERED", "CANCELLED"]);
@@ -33,12 +36,16 @@ export const createEquipmentSchema = z.object({
     .optional()
     .or(z.literal("")),
 
+  // trim antes de contar: solo espacios no cuentan como descripción
   reportedFlaw: z
     .string()
+    .trim()
     .min(1, "La falla reportada es requerida")
-    .min(5, "La descripción de la falla debe tener al menos 5 caracteres")
-    .max(500, "La descripción de la falla no puede exceder 500 caracteres")
-    .trim(),
+    .min(
+      REPORTED_FLAW_MIN,
+      `La descripción de la falla debe tener al menos ${REPORTED_FLAW_MIN} caracteres`
+    )
+    .max(500, "La descripción de la falla no puede exceder 500 caracteres"),
 
   accessories: z
     .string()

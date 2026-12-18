@@ -2,13 +2,10 @@
 "use client";
 
 import { useState, useMemo, useCallback } from "react";
-import { User, Phone, FileText, IdCard, MapPin, Mail, X } from "lucide-react";
-import {
-  createClientSchema,
-  updateClientSchema,
-  formatPhone,
-  formatRUC,
-} from "@/lib/validations/client";
+import { X } from "lucide-react";
+import { createClientSchema, updateClientSchema } from "@/lib/validations/client";
+import { fieldErrors, firstErrorField, touchedErrors, validateFields } from "@/lib/form-errors";
+import ClientFields, { CLIENT_FIELD_ORDER, clientFieldId } from "./ClientFields";
 import type {
   Client,
   CreateClientData,
@@ -61,29 +58,14 @@ export default function ClientForm({
   const [touched, setTouched] = useState<Record<string, boolean>>({});
 
   // Validación en tiempo real con useMemo (sin useEffect)
-  const errors = useMemo<ClientFormErrors>(() => {
-    const newErrors: ClientFormErrors = {};
-
-    try {
-      const schema = isEditing ? updateClientSchema : createClientSchema;
-      schema.parse(formData);
-    } catch (error: unknown) {
-      // Zod 4 expone los errores en `issues`
-      if (error && typeof error === "object" && "issues" in error) {
-        const zodError = error as {
-          issues: Array<{ path: PropertyKey[]; message: string }>;
-        };
-        zodError.issues.forEach((err) => {
-          const field = err.path[0] as keyof ClientFormErrors;
-          if (touched[field]) {
-            newErrors[field] = err.message;
-          }
-        });
-      }
-    }
-
-    return newErrors;
-  }, [formData, touched, isEditing]);
+  const errors = useMemo<ClientFormErrors>(
+    () =>
+      touchedErrors(
+        validateFields(isEditing ? updateClientSchema : createClientSchema, formData),
+        touched
+      ),
+    [formData, touched, isEditing]
+  );
 
   // Handlers memoizados para performance
   const handleInputChange = useCallback(
@@ -97,38 +79,6 @@ export default function ClientForm({
     setTouched((prev) => ({ ...prev, [field]: true }));
   }, []);
 
-  const handlePhoneChange = useCallback(
-    (value: string) => {
-      // Solo permitir números
-      const cleanValue = value.replace(/\D/g, "");
-      if (cleanValue.length <= 9) {
-        handleInputChange("phone", cleanValue);
-      }
-    },
-    [handleInputChange]
-  );
-
-  const handleRUCChange = useCallback(
-    (value: string) => {
-      // Solo permitir números
-      const cleanValue = value.replace(/\D/g, "");
-      if (cleanValue.length <= 11) {
-        handleInputChange("ruc", cleanValue);
-      }
-    },
-    [handleInputChange]
-  );
-
-  const handleDNIChange = useCallback(
-    (value: string) => {
-      const cleanValue = value.replace(/\D/g, "");
-      if (cleanValue.length <= 8) {
-        handleInputChange("dni", cleanValue);
-      }
-    },
-    [handleInputChange]
-  );
-
   const handleSubmit = useCallback(
     (e: React.FormEvent) => {
       e.preventDefault();
@@ -141,21 +91,19 @@ export default function ClientForm({
       );
       setTouched(allTouched);
 
-      // Validar formulario completo
-      try {
-        const schema = isEditing ? updateClientSchema : createClientSchema;
-        const validatedData = schema.parse(formData);
-        onSubmit(validatedData);
-      } catch (error) {
-        console.error("Error de validación:", error);
+      // Validar formulario completo; si falla, llevar el foco al primer campo con error
+      const schema = isEditing ? updateClientSchema : createClientSchema;
+      const parsed = schema.safeParse(formData);
+      if (parsed.success) {
+        onSubmit(parsed.data);
+        return;
       }
+      const field = firstErrorField(fieldErrors(parsed.error), CLIENT_FIELD_ORDER);
+      if (field) document.getElementById(clientFieldId("client-form", field))?.focus();
     },
     [formData, isEditing, onSubmit]
   );
 
-  // Calculaciones derivadas
-  const hasErrors = Object.keys(errors).length > 0;
-  const isFormValid = !hasErrors && formData.name && formData.phone;
 
   return (
     <div key={clientKey} className="card-dark-strong p-4 md:p-6 max-w-2xl mx-auto">
@@ -174,143 +122,14 @@ export default function ClientForm({
       </div>
 
       <form onSubmit={handleSubmit} className="space-y-6">
-        {/* Nombre Completo */}
-        <div>
-          <label className="text-sm font-medium text-slate-200 flex items-center space-x-2 mb-2">
-            <User className="w-4 h-4 text-blue-400" />
-            <span>Nombre Completo *</span>
-          </label>
-          <input
-            type="text"
-            value={formData.name}
-            onChange={(e) => handleInputChange("name", e.target.value)}
-            onBlur={() => handleBlur("name")}
-            className={`input-dark w-full ${
-              errors.name ? "border-red-500" : ""
-            }`}
-            placeholder="Ingresa el nombre completo"
-            disabled={isLoading}
-            required
-          />
-          {errors.name && (
-            <p className="text-red-400 text-xs mt-1">{errors.name}</p>
-          )}
-        </div>
-
-        {/* Teléfono */}
-        <div>
-          <label className="text-sm font-medium text-slate-200 flex items-center space-x-2 mb-2">
-            <Phone className="w-4 h-4 text-green-400" />
-            <span>Teléfono *</span>
-          </label>
-          <div className="input-group">
-            <span className="input-group-prefix">+51</span>
-            <input
-              type="tel"
-              value={formData.phone ? formatPhone(formData.phone) : ""}
-              onChange={(e) => handlePhoneChange(e.target.value)}
-              onBlur={() => handleBlur("phone")}
-              className={`input-group-input ${
-                errors.phone ? "border-red-500" : ""
-              }`}
-              placeholder="987 654 321"
-              disabled={isLoading}
-              required
-            />
-          </div>
-          {errors.phone && (
-            <p className="text-red-400 text-xs mt-1">{errors.phone}</p>
-          )}
-        </div>
-
-        {/* RUC */}
-        <div>
-          <label className="text-sm font-medium text-slate-200 flex items-center space-x-2 mb-2">
-            <FileText className="w-4 h-4 text-yellow-400" />
-            <span>RUC</span>
-          </label>
-          <input
-            type="text"
-            value={formData.ruc ? formatRUC(formData.ruc) : ""}
-            onChange={(e) => handleRUCChange(e.target.value)}
-            onBlur={() => handleBlur("ruc")}
-            className={`input-dark w-full ${
-              errors.ruc ? "border-red-500" : ""
-            }`}
-            placeholder="10 o 20 + 9 dígitos (ej: 10123456789)"
-            disabled={isLoading}
-          />
-          {errors.ruc && (
-            <p className="text-red-400 text-xs mt-1">{errors.ruc}</p>
-          )}
-        </div>
-
-        {/* DNI */}
-        <div>
-          <label className="text-sm font-medium text-slate-200 flex items-center space-x-2 mb-2">
-            <IdCard className="w-4 h-4 text-purple-400" />
-            <span>DNI</span>
-          </label>
-          <input
-            type="text"
-            inputMode="numeric"
-            value={formData.dni ?? ""}
-            onChange={(e) => handleDNIChange(e.target.value)}
-            onBlur={() => handleBlur("dni")}
-            className={`input-dark w-full ${
-              errors.dni ? "border-red-500" : ""
-            }`}
-            placeholder="8 dígitos (obligatorio en boletas de más de S/ 700)"
-            disabled={isLoading}
-          />
-          {errors.dni && (
-            <p className="text-red-400 text-xs mt-1">{errors.dni}</p>
-          )}
-        </div>
-
-        {/* Dirección */}
-        <div>
-          <label className="text-sm font-medium text-slate-200 flex items-center space-x-2 mb-2">
-            <MapPin className="w-4 h-4 text-orange-400" />
-            <span>Dirección</span>
-          </label>
-          <input
-            type="text"
-            value={formData.address ?? ""}
-            onChange={(e) => handleInputChange("address", e.target.value)}
-            onBlur={() => handleBlur("address")}
-            className={`input-dark w-full ${
-              errors.address ? "border-red-500" : ""
-            }`}
-            placeholder="Opcional (se imprime en la factura)"
-            disabled={isLoading}
-          />
-          {errors.address && (
-            <p className="text-red-400 text-xs mt-1">{errors.address}</p>
-          )}
-        </div>
-
-        {/* Correo */}
-        <div>
-          <label className="text-sm font-medium text-slate-200 flex items-center space-x-2 mb-2">
-            <Mail className="w-4 h-4 text-cyan-400" />
-            <span>Correo</span>
-          </label>
-          <input
-            type="email"
-            value={formData.email ?? ""}
-            onChange={(e) => handleInputChange("email", e.target.value)}
-            onBlur={() => handleBlur("email")}
-            className={`input-dark w-full ${
-              errors.email ? "border-red-500" : ""
-            }`}
-            placeholder="Opcional"
-            disabled={isLoading}
-          />
-          {errors.email && (
-            <p className="text-red-400 text-xs mt-1">{errors.email}</p>
-          )}
-        </div>
+        <ClientFields
+          idPrefix="client-form"
+          value={formData}
+          onChange={handleInputChange}
+          onBlur={handleBlur}
+          errors={errors}
+          disabled={isLoading}
+        />
 
         {/* Información adicional */}
         {isEditing && client && (
@@ -344,7 +163,7 @@ export default function ClientForm({
           <button
             type="submit"
             className="btn-primary-dark flex-1 py-3 px-4 rounded-xl disabled:opacity-50"
-            disabled={isLoading || !isFormValid}
+            disabled={isLoading}
           >
             {isLoading ? (
               <div className="flex items-center justify-center space-x-2">

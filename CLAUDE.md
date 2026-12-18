@@ -56,7 +56,11 @@ Equipment codes are auto-generated as `RJD-YYYYMMDD-NNNN`.
 ## Conventions
 
 - Customer: `ruc` (facturas, módulo 11), `dni` (boletas de más de S/ 700), `address` and `email`, all optional.
-  Validation helpers in `src/lib/peru-ids.ts`.
+  Validation helpers in `src/lib/peru-ids.ts`. The fields live in `src/components/clients/ClientFields.tsx`, shared
+  by `ClientForm` and the «Nuevo equipo» inline client creation (same `createClientSchema`).
+- Form validation: Zod 4 puts errors in `error.issues` (not `errors`); read them with `src/lib/form-errors.ts`
+  (`fieldErrors`, `validateFields`, `touchedErrors`, `firstErrorField`). Submit buttons stay enabled: on click they
+  show the errors next to each field and focus the first one (switching step in `EquipmentForm` if needed).
 - Money: amounts are still `Float` in the database. Anything sent to system_fac (electronic invoicing) goes
   through `src/lib/money.ts`: integer cents and 2-decimal strings, never float arithmetic.
 - Electronic invoicing (system_fac): `src/lib/fac/` (server-only client, payload rules, issuance service).
