@@ -4,11 +4,12 @@
 
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { FileCheck2, FileDown, Loader2, Plus, RefreshCw, Search, Trash2, AlertTriangle } from "lucide-react";
+import { Ban, FileCheck2, FileDown, Loader2, Plus, RefreshCw, Search, Trash2, AlertTriangle } from "lucide-react";
 import { toast } from "sonner";
 import { apiFetch } from "@/lib/api";
 import { centsToDecimalString } from "@/lib/money";
 import { detractionFor, ANONYMOUS_RECEIPT_LIMIT_CENTS } from "@/lib/fac/payload";
+import { canVoid, creditNoteFor, findLiveDocument } from "@/lib/fac/status";
 
 type Kind = "RECEIPT" | "INVOICE";
 
@@ -66,7 +67,6 @@ export const STATUS_LABELS: Record<string, { label: string; className: string }>
   voided: { label: "Anulado", className: "bg-slate-600/40 text-slate-300" },
 };
 
-const ACTIVE = ["requested", "signed", "sent", "pending", "accepted", "observed"];
 
 /** Céntimos de un importe escrito en el formulario («120», «120.5», «120.50»); null si no es válido. */
 function parseCents(value: string): number | null {
@@ -75,10 +75,21 @@ function parseCents(value: string): number | null {
   return Number(match[1]) * 100 + Number((match[2] ?? "0").padEnd(2, "0"));
 }
 
+/** Error de las rutas de facturación, con el código de system_fac cuando lo hay (p. ej. requires_credit_note). */
+class PanelError extends Error {
+  constructor(
+    message: string,
+    public readonly code: string | null,
+  ) {
+    super(message);
+  }
+}
+
 async function readJson<T>(response: Response): Promise<T> {
   const body = await response.json().catch(() => ({}));
   if (!response.ok) {
-    throw new Error((body as { error?: string }).error || "Error del servicio de facturación");
+    const { error, code } = body as { error?: string; code?: string };
+    throw new PanelError(error || "Error del servicio de facturación", code ?? null);
   }
   return body as T;
 }
@@ -121,7 +132,7 @@ export default function ElectronicDocumentPanel({ equipmentId }: { equipmentId: 
     return <p className="text-sm text-red-400">{(error as Error)?.message ?? "No se pudo cargar"}</p>;
   }
 
-  const active = data.documents.find((d) => d.kind !== "CREDIT_NOTE" && ACTIVE.includes(d.status));
+  const active = findLiveDocument(data.documents);
   const fullyPaid = data.totalCents > 0 && data.paidCents >= data.totalCents;
 
   return (
@@ -141,6 +152,11 @@ export default function ElectronicDocumentPanel({ equipmentId }: { equipmentId: 
         <DocumentRow
           key={document.id}
           document={document}
+          documents={data.documents}
+          onChanged={() => {
+            queryClient.invalidateQueries({ queryKey });
+            queryClient.invalidateQueries({ queryKey: ["equipments"] });
+          }}
           onRetry={() => retry.mutate(document.id)}
           retrying={retry.isPending && retry.variables === document.id}
           onRefresh={() => refresh.mutate(document.id)}
@@ -184,12 +200,16 @@ const WITH_CDR = ["accepted", "observed", "rejected", "voided"];
 
 function DocumentRow({
   document,
+  documents,
+  onChanged,
   onRetry,
   retrying,
   onRefresh,
   refreshing,
 }: {
   document: ElectronicDocumentView;
+  documents: ElectronicDocumentView[];
+  onChanged: () => void;
   onRetry: () => void;
   retrying: boolean;
   onRefresh: () => void;
@@ -197,6 +217,11 @@ function DocumentRow({
 }) {
   const fileUrl = (kind: "pdf" | "xml" | "cdr", format?: "ticket") =>
     `/api/electronic-documents/${document.id}/files/${kind}${format ? `?format=${format}` : ""}`;
+  const [voidOpen, setVoidOpen] = useState(false);
+  const reference = document.referenceId ? documents.find((d) => d.id === document.referenceId) : undefined;
+  const creditNote = creditNoteFor(document, documents);
+  const voidInProgress =
+    document.kind !== "CREDIT_NOTE" && document.voidRequestedAt && document.status !== "voided" && !creditNote;
   const linkClass =
     "px-2 py-1 rounded bg-slate-700 hover:bg-slate-600 text-slate-200 text-xs flex items-center gap-1";
   const status = STATUS_LABELS[document.status] ?? { label: document.status, className: "bg-slate-600/40 text-slate-300" };
@@ -214,6 +239,18 @@ function DocumentRow({
         {document.customerDocNumber ? ` (${document.customerDocType === "6" ? "RUC" : "DNI"} ${document.customerDocNumber})` : ""}
         {document.detractionCode ? ` · Detracción ${document.detractionCode}` : ""}
       </div>
+      {reference && (
+        <p className="text-xs text-slate-400">
+          Anula {KIND_LABELS[reference.kind].toLowerCase()} {reference.fullNumber}
+        </p>
+      )}
+      {creditNote && <p className="text-xs text-slate-300">Anulado con la nota de crédito {creditNote.fullNumber}</p>}
+      {voidInProgress && (
+        <p className="text-xs text-amber-300">
+          Anulación enviada a SUNAT: se confirma con la comunicación de baja o el resumen diario. Usa «Actualizar
+          estado» más tarde.
+        </p>
+      )}
       {document.sunatDescription && document.status !== "accepted" && (
         <p className="text-xs text-slate-300">SUNAT {document.sunatCode}: {document.sunatDescription}</p>
       )}
@@ -238,7 +275,26 @@ function DocumentRow({
             {refreshing ? <Loader2 className="w-3 h-3 animate-spin" /> : <RefreshCw className="w-3 h-3" />}
             Actualizar estado
           </button>
+          {canVoid(document, documents) && !voidInProgress && !voidOpen && (
+            <button
+              type="button"
+              onClick={() => setVoidOpen(true)}
+              className="px-2 py-1 rounded bg-red-900/60 hover:bg-red-800 text-red-200 text-xs flex items-center gap-1"
+            >
+              <Ban className="w-3 h-3" /> Anular
+            </button>
+          )}
         </div>
+      )}
+      {voidOpen && (
+        <VoidForm
+          document={document}
+          onClose={() => setVoidOpen(false)}
+          onDone={() => {
+            setVoidOpen(false);
+            onChanged();
+          }}
+        />
       )}
       {document.status === "requested" && (
         <button
@@ -482,6 +538,96 @@ function IssueForm({
         >
           {issue.isPending && <Loader2 className="w-4 h-4 animate-spin" />}
           {issue.isPending ? "Enviando a SUNAT…" : `Emitir ${kind === "INVOICE" ? "factura" : "boleta"}`}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function VoidForm({
+  document,
+  onClose,
+  onDone,
+}: {
+  document: ElectronicDocumentView;
+  onClose: () => void;
+  onDone: () => void;
+}) {
+  const [reason, setReason] = useState("");
+  // Fuera del plazo de baja system_fac pide confirmar la nota de crédito
+  const [needsCreditNote, setNeedsCreditNote] = useState<string | null>(null);
+
+  const mutation = useMutation({
+    mutationFn: async (creditNote: boolean) =>
+      readJson<{ method: string; creditNote: ElectronicDocumentView | null }>(
+        await apiFetch(`/api/electronic-documents/${document.id}/void`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ reason, creditNote }),
+        }),
+      ),
+    onSuccess: (result) => {
+      toast.success(
+        result.creditNote
+          ? `Nota de crédito ${result.creditNote.fullNumber ?? ""} emitida`
+          : "Anulación enviada a SUNAT",
+      );
+      onDone();
+    },
+    onError: (e: Error) => {
+      if (e instanceof PanelError && e.code === "requires_credit_note") {
+        setNeedsCreditNote(e.message);
+        return;
+      }
+      toast.error(e.message);
+    },
+  });
+
+  const valid = reason.trim().length >= 3;
+
+  return (
+    <div className="mt-2 p-3 rounded-lg border border-red-500/40 space-y-2">
+      <label className="space-y-1 block">
+        <span className="text-xs text-slate-400">Motivo de la anulación (va a SUNAT, máx. 100 caracteres)</span>
+        <input
+          className="input-dark w-full"
+          value={reason}
+          maxLength={100}
+          onChange={(e) => {
+            setReason(e.target.value);
+            setNeedsCreditNote(null);
+          }}
+          placeholder="Ej.: ERROR EN EL RUC DEL CLIENTE"
+        />
+      </label>
+
+      {needsCreditNote && (
+        <div className="text-xs text-amber-300 flex gap-2">
+          <AlertTriangle className="w-4 h-4 shrink-0" />
+          <div>
+            {needsCreditNote} Se emitirá una nota de crédito (motivo 01, anulación de la operación) por S/{" "}
+            {document.totalAmount}.
+          </div>
+        </div>
+      )}
+
+      <div className="flex gap-2">
+        <button
+          type="button"
+          onClick={onClose}
+          disabled={mutation.isPending}
+          className="flex-1 bg-slate-700 hover:bg-slate-600 text-slate-100 py-1.5 rounded-lg text-xs"
+        >
+          Cancelar
+        </button>
+        <button
+          type="button"
+          onClick={() => mutation.mutate(needsCreditNote !== null)}
+          disabled={!valid || mutation.isPending}
+          className="flex-1 bg-red-700 hover:bg-red-600 text-white py-1.5 rounded-lg text-xs flex items-center justify-center gap-1 disabled:opacity-50"
+        >
+          {mutation.isPending && <Loader2 className="w-3 h-3 animate-spin" />}
+          {needsCreditNote !== null ? "Emitir nota de crédito" : `Anular ${KIND_LABELS[document.kind].toLowerCase()}`}
         </button>
       </div>
     </div>

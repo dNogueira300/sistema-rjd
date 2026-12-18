@@ -2,6 +2,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
+import { liveDocumentFor, liveDocumentMessage } from "@/lib/fac/service";
 import { prisma } from "@/lib/prisma";
 import { changeStatusSchema } from "@/lib/validations/equipment";
 import type { EquipmentStatus } from "@/types/equipment";
@@ -24,6 +25,17 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
 
     // Validar datos de entrada
     const validatedData = changeStatusSchema.parse(body);
+
+    // Cancelar borra o devuelve los pagos: no con una boleta o factura vigente
+    if (validatedData.newStatus === "CANCELLED") {
+      const liveDocument = await liveDocumentFor(id);
+      if (liveDocument) {
+        return NextResponse.json(
+          { error: liveDocumentMessage(liveDocument, "cancelar el equipo") },
+          { status: 409 }
+        );
+      }
+    }
 
     // Verificar que el equipo existe (incluir pagos)
     const equipment = await prisma.equipment.findUnique({
